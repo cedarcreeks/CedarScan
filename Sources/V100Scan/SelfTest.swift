@@ -1,0 +1,110 @@
+import AppKit
+import Foundation
+import V100Kit
+
+/// `V100Scan --self-test REPORT.json`: drives the app the way a person does, through the same model calls as the
+/// window's controls, on the real scanner with film in the holder: preview, frames, a hand-drawn area, one frame
+/// scanned at 300 ppi and 48 bits. Writes what it saw to REPORT.json (and window captures next to it) and quits with 0
+/// only if every step did what it should. Restores the settings it changed.
+@MainActor
+enum SelfTest {
+    static func run(_ m: AppModel, report: URL) async {
+        let dir = report.deletingLastPathComponent()
+        var steps: [[String: Any]] = []
+        var ok = true
+        func step(_ name: String, _ pass: Bool, _ detail: [String: Any] = [:]) {
+            ok = ok && pass
+            var d = detail
+            d["step"] = name
+            d["pass"] = pass
+            steps.append(d)
+        }
+        let savedSettings = m.settings, savedFolder = m.folder, savedMargin = m.marginMM
+        defer {
+            m.settings = savedSettings; m.folder = savedFolder; m.marginMM = savedMargin; m.save()
+        }
+
+        step("connected", m.phase == .ready && m.scanner.isV100, ["scanner": m.scannerName, "phase": "\(m.phase)"])
+        guard m.phase == .ready else { return finish(report, steps, false) }
+
+        await m.setSource(.rawFilm)
+        m.marginMM = 0
+        await m.runPreview()
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        capture(dir.appendingPathComponent("selftest_preview.png"))
+        let found = m.marquees.filter { !$0.manual }
+        step("preview", m.shown != nil && m.previewSize.height > 2000 && m.geometryRotated,
+             ["size": [m.previewSize.width, m.previewSize.height], "rotated": m.geometryRotated, "message": m.message,
+              "ppi": m.previewPPI, "driver_ppi": m.unit?.previewResolution ?? -1])
+        step("frames", found.count >= 1 && found.contains(where: \.selected), ["found": found.count, "selected": found.filter(\.selected).count])
+        guard found.count >= 2 else { return finish(report, steps, false) }
+
+        // choose only the second frame, as clicking would; a hand-drawn area is added and then removed
+        m.selectAll(false)
+        m.toggle(found[1].id)
+        m.addManual(CGRect(x: 10, y: 10, width: 100, height: 120))
+        let manual = m.marquees.first(where: \.manual)
+        step("manual_area", manual != nil && m.selectedCount == 2, ["selected": m.selectedCount])
+        if let manual { m.remove(manual.id) }
+        step("one_selected", m.selectedCount == 1, ["selected": m.selectedCount])
+
+        let out = dir.appendingPathComponent("selftest_scans")
+        try? FileManager.default.removeItem(at: out)
+        m.folder = out
+        m.settings.imageType = .color48
+        m.settings.resolution = 300
+        m.settings.format = .tiff
+        m.settings.prefix = "selftest_"
+        m.settings.startNumber = 1
+        step("settings_valid", m.problem == nil, ["problem": m.problem ?? ""])
+        let t0 = Date()
+        await m.runScan()
+        capture(dir.appendingPathComponent("selftest_after_scan.png"))
+        let secs = Date().timeIntervalSince(t0)
+        var dims: [String: Any] = ["files": m.lastFiles.map(\.path), "seconds": Int(secs), "message": m.message]
+        var scanOK = m.lastFiles.count == 1
+        if let f = m.lastFiles.first, let src = CGImageSourceCreateWithURL(f as CFURL, nil),
+           let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
+            let w = p[kCGImagePropertyPixelWidth] as? Int ?? 0, h = p[kCGImagePropertyPixelHeight] as? Int ?? 0
+            let bits = p[kCGImagePropertyDepth] as? Int ?? 0
+            let frameCM = found[1].rect.previewPixelsToCM(ppi: m.previewPPI)
+            let ew = Int((frameCM.width / 2.54 * 300).rounded()), eh = Int((frameCM.height / 2.54 * 300).rounded())
+            dims["pixels"] = [w, h]; dims["expected"] = [ew, eh]; dims["bits_per_channel"] = bits
+            scanOK = scanOK && abs(w - ew) <= 3 && abs(h - eh) <= 3 && bits == 16
+        } else {
+            scanOK = false
+        }
+        step("scan", scanOK, dims)
+        finish(report, steps, ok)
+    }
+
+    /// The window's content as drawn, on the window's background (the view leaves it transparent: without it, white
+    /// text in dark mode is invisible in the capture).
+    static func capture(_ url: URL) {
+        guard let w = NSApp.windows.first(where: \.isVisible), let v = w.contentView,
+              let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
+        v.cacheDisplay(in: v.bounds, to: rep)
+        guard let content = rep.cgImage else { return }
+        let px = CGSize(width: content.width, height: content.height)
+        guard let ctx = CGContext(data: nil, width: Int(px.width), height: Int(px.height), bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return }
+        var bg = NSColor.windowBackgroundColor.cgColor
+        w.effectiveAppearance.performAsCurrentDrawingAppearance { bg = NSColor.windowBackgroundColor.cgColor }
+        ctx.setFillColor(bg)
+        ctx.fill(CGRect(origin: .zero, size: px))
+        ctx.draw(content, in: CGRect(origin: .zero, size: px))
+        guard let out = ctx.makeImage(), let d = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil)
+        else { return }
+        CGImageDestinationAddImage(d, out, nil)
+        CGImageDestinationFinalize(d)
+    }
+
+    static func finish(_ report: URL, _ steps: [[String: Any]], _ ok: Bool) {
+        let d: [String: Any] = ["pass": ok && steps.allSatisfy { $0["pass"] as? Bool == true }, "steps": steps]
+        if let data = try? JSONSerialization.data(withJSONObject: d, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: report)
+        }
+        exit(d["pass"] as? Bool == true ? 0 : 1)
+    }
+}

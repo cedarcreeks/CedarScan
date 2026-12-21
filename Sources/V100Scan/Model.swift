@@ -1,0 +1,198 @@
+import AppKit
+import Combine
+import Foundation
+import V100Kit
+
+/// An area to scan, in preview pixels: a frame the app found, or one drawn by hand.
+struct Marquee: Identifiable, Equatable {
+    let id = UUID()
+    var rect: CGRect
+    var selected: Bool
+    var manual: Bool
+}
+
+/// The app's state: the scanner, the settings, the preview and the areas on it. Everything runs on the main actor.
+@MainActor
+final class AppModel: ObservableObject {
+    enum Phase: Equatable { case searching, noDriver, notConnected, ready, busy, failed(String) }
+
+    @Published var phase: Phase = .searching
+    @Published var scannerName = ""
+    @Published var settings: ScanSettings
+    @Published var unit: UnitInfo?
+    @Published var shown: CGImage?
+    @Published var geometryRotated = false
+    @Published var previewSize = CGSize.zero
+    @Published var marquees: [Marquee] = []
+    @Published var message = ""
+    @Published var progress: Double?
+    @Published var folder: URL
+    @Published var lastFiles: [URL] = []
+    @Published var marginMM = 0.0
+    /// The preview's real resolution (see `UnitInfo.previewPPI`).
+    @Published var previewPPI = 300.0
+
+    let scanner = Scanner()
+    private var previewImage: CGImage?
+    private var previewUnit: UInt?
+    private var cancelled = false
+
+    init() {
+        let d = UserDefaults.standard
+        if let data = d.data(forKey: "settings"), let s = try? JSONDecoder().decode(ScanSettings.self, from: data) {
+            settings = s
+        } else {
+            settings = ScanSettings(source: .colorNegative)
+        }
+        let pictures = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first!
+        folder = d.string(forKey: "folder").map { URL(fileURLWithPath: $0) } ?? pictures.appendingPathComponent("V100Scan")
+    }
+
+    func save() {
+        let d = UserDefaults.standard
+        d.set(try? JSONEncoder().encode(settings), forKey: "settings")
+        d.set(folder.path, forKey: "folder")
+    }
+
+    var problem: String? {
+        if !settings.format.supports(settings.imageType) { return Tx.t("jpeg16") }
+        return settings.problem(supportedResolutions: unit?.resolutions ?? [])
+    }
+
+    var resolutions: [Int] {
+        let r = unit?.preferredResolutions ?? [300, 600, 1200, 2400, 3200]
+        return r.isEmpty ? [settings.resolution] : r
+    }
+
+    var selectedCount: Int { marquees.filter(\.selected).count }
+
+    // MARK: - Scanner
+
+    func connect() async {
+        phase = .searching
+        message = Tx.t("searching")
+        do {
+            try await scanner.find(seconds: 8)
+            try await scanner.open()
+            scannerName = scanner.name
+            unit = try await scanner.select(settings.source)
+            phase = .ready
+            message = Tx.t("ready")
+        } catch ScanError.driverMissing {
+            phase = .noDriver
+            message = Tx.t("noDriver")
+        } catch ScanError.notConnected {
+            phase = .notConnected
+            message = Tx.t("notConnected")
+        } catch {
+            phase = .failed(String(describing: error))
+            message = String(describing: error)
+        }
+    }
+
+    func setSource(_ s: Source) async {
+        guard s != settings.source else { return }
+        let old = settings
+        settings.source = s
+        if !s.imageTypes.contains(settings.imageType) { settings.imageType = s.defaultImageType }
+        if old.source.isFilm != s.isFilm { settings.resolution = s.defaultResolution }
+        guard phase == .ready || phase == .busy else { return }
+        do {
+            unit = try await scanner.select(s)
+            if !(unit?.resolutions.contains(settings.resolution) ?? true) { settings.resolution = s.defaultResolution }
+            // a preview of another unit (glass vs film) shows a different area: it no longer applies
+            if previewUnit != s.functionalUnit { clearPreview() }
+        } catch {
+            message = String(describing: error)
+        }
+        save()
+    }
+
+    func clearPreview() {
+        previewImage = nil; shown = nil; marquees = []; previewUnit = nil; previewSize = .zero
+    }
+
+    func runPreview() async {
+        guard phase == .ready else { return }
+        phase = .busy
+        progress = nil
+        message = Tx.t("previewing")
+        defer { if phase == .busy { phase = .ready } }
+        do {
+            unit = try await scanner.select(settings.source)
+            let img = try await scanner.preview(settings)
+            setPreview(img, unit: settings.source.functionalUnit)
+            if settings.source.isFilm {
+                detectFrames()
+                message = String(format: Tx.t("framesFound"), marquees.count)
+            } else {
+                message = Tx.t("hint.flatbed")
+            }
+        } catch {
+            message = String(describing: error)
+        }
+    }
+
+    func setPreview(_ img: CGImage, unit u: UInt) {
+        previewImage = img
+        previewUnit = u
+        previewSize = CGSize(width: img.width, height: img.height)
+        previewPPI = unit?.previewPPI(imageSize: previewSize) ?? 300
+        geometryRotated = PreviewGeometry.shouldRotate(previewSize)
+        if geometryRotated, let r = RGBAImage(cgImage: img)?.rotatedCCW().cgImage { shown = r } else { shown = img }
+        marquees = []
+    }
+
+    func detectFrames() {
+        guard let img = previewImage, let g = GrayImage(cgImage: img) else { return }
+        let found = FrameDetection.detect(g, pixelsPerMM: previewPPI / 25.4, marginMM: marginMM)
+        marquees = marquees.filter(\.manual) + found.map { Marquee(rect: $0.rect, selected: $0.hasContent, manual: false) }
+    }
+
+    func runScan() async {
+        guard phase == .ready, let u = unit else { return }
+        if let p = problem { message = p; return }
+        var areas = marquees.filter(\.selected).map { $0.rect.previewPixelsToCM(ppi: previewPPI) }
+        if areas.isEmpty {
+            if settings.source.isFilm { message = Tx.t("noFrames"); return }
+            areas = [CGRect(origin: .zero, size: u.areaCM)]
+        }
+        phase = .busy
+        cancelled = false
+        progress = 0
+        save()
+        let t0 = Date()
+        defer { if phase == .busy { phase = .ready }; progress = nil }
+        do {
+            _ = try await scanner.select(settings.source)
+            let files = try await scanner.scan(areas: areas, settings: settings, into: folder) { [weak self] i, n in
+                self?.progress = Double(i) / Double(max(n, 1))
+                if i < n { self?.message = String(format: Tx.t("scanning"), i + 1, n) }
+            }
+            lastFiles = files.map(\.url)
+            let secs = Int(Date().timeIntervalSince(t0))
+            message = String(format: Tx.t("scanned"), files.count, "\(secs / 60) min \(secs % 60) s")
+        } catch {
+            message = cancelled ? Tx.t("cancel") : String(describing: error)
+        }
+    }
+
+    func cancel() { cancelled = true; scanner.cancel() }
+
+    // MARK: - Areas
+
+    func toggle(_ id: UUID) {
+        if let i = marquees.firstIndex(where: { $0.id == id }) { marquees[i].selected.toggle() }
+    }
+
+    func remove(_ id: UUID) { marquees.removeAll { $0.id == id } }
+
+    func addManual(_ r: CGRect) {
+        let bounds = CGRect(origin: .zero, size: previewSize)
+        let c = r.intersection(bounds)
+        guard !c.isNull, c.width >= 8, c.height >= 8 else { return }
+        marquees.append(Marquee(rect: c, selected: true, manual: true))
+    }
+
+    func selectAll(_ on: Bool) { for i in marquees.indices { marquees[i].selected = on } }
+}
