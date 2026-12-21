@@ -921,5 +921,94 @@ if let d = UserDefaults(suiteName: langDomain) {
 check(Set(Tx.en.keys) == Set(Tx.es.keys),
       "every text exists in both languages: only English \(Set(Tx.en.keys).subtracting(Tx.es.keys).sorted()), only Spanish \(Set(Tx.es.keys).subtracting(Tx.en.keys).sorted())")
 
+// MARK: - The scanner open in another program (21-dec: the user saw «no scanner» while CedarLabs had it)
+
+// Measured on the V100 (21-dec): with the scanner open in another app or in the command line, Image Capture still offers
+// it and opening it fails with -47, the same code as a scanner finishing a stopped scan; the app said only the latter.
+do {
+    let running: [(bundleID: String?, pid: Int32)] = [("com.apple.Preview", 10), ("com.cedarcreeks.CedarLabs", 11),
+        ("io.github.cedarcreeks.CedarScan", 12), ("io.github.cedarcreeks.CedarScan", 13), ("com.apple.Safari", 14),
+        (nil, 15), ("com.apple.Preview", 16)]
+    let found = ScannerHolders.among(running, ownPID: 12)
+    check(found == ["com.apple.Preview", "com.cedarcreeks.CedarLabs", "io.github.cedarcreeks.CedarScan"],
+          "the apps that may hold the scanner, once each, in order, without this one: \(found)")
+    check(ScannerHolders.among([("io.github.cedarcreeks.CedarScan", 12), ("com.apple.Safari", 14)], ownPID: 12) == [],
+          "this CedarScan alone holds nothing")
+}
+let failDomain = "cedarscan.checks.failure.\(getpid())"
+if let d = UserDefaults(suiteName: failDomain) {
+    let busy47 = ScanError.session("Error Domain=com.apple.ImageCaptureCore Code=-47 \"(null)\"")
+    let busy47u = ScanError.session("Error Domain=com.apple.ImageCaptureCore Code=4294967249 \"(null)\"")
+    let busy21345 = ScanError.session("Error Domain=com.apple.ImageCaptureCore Code=-21345 \"(null)\"")
+    let v100 = EpsonModels.model(productID: 0x012D)
+    d.set("en", forKey: Tx.languageKey)
+    var f = AppModel.failure(busy47, holders: ["com.cedarcreeks.CedarLabs"], in: d)
+    check(f.message == "The scanner is open in CedarLabs. Close it there, or let it finish, and press Try again."
+          && f.phase == .failed(f.message), "-47 with CedarLabs open names CedarLabs: \(f.message)")
+    f = AppModel.failure(busy21345, holders: ["com.apple.Image_Capture", "com.apple.Preview"], in: d)
+    check(f.message == "The scanner is open in Image Capture or Preview. Close it there, or let it finish, and press Try again.",
+          "-21345 with two apps open names both: \(f.message)")
+    f = AppModel.failure(busy47u, holders: ["io.github.cedarcreeks.CedarScan"], in: d)
+    check(f.message == "The scanner is open in another CedarScan. Close it there, or let it finish, and press Try again.",
+          "another CedarScan, also with -47 as an unsigned code: \(f.message)")
+    for e in [busy47, busy21345] {
+        f = AppModel.failure(e, holders: [], in: d)
+        check(f.message == "The scanner is busy: another program has it open, or it is finishing a scan that was stopped "
+              + "(it goes on to the end of its pass). Close the other program, or wait a few minutes, and press Try again. "
+              + "If it goes on, switch the scanner off and on.", "with no app to name, both causes: \(f.message)")
+    }
+    f = AppModel.failure(ScanError.hidden(v100), holders: [], in: d)
+    check(f.message == "Your Perfection V100 is connected and its driver is installed, but macOS does not offer it: another "
+          + "program may have it open. Close it, or switch the scanner off and on, and press Try again.",
+          "an Epson on USB with its driver, not offered: \(f.message)")
+    f = AppModel.failure(ScanError.notConnected, holders: ["com.apple.Preview"], in: d)
+    check(f.phase == .notConnected && f.message == "No scanner. Connect it by USB and switch it on.",
+          "nothing on USB is still «no scanner»: \(f.message)")
+    f = AppModel.failure(ScanError.driverMissing(v100), holders: [], in: d)
+    check(f.phase == .noDriver, "an Epson without its driver is still «no driver»: \(f.phase)")
+    check(AppModel.blockedReason(phase: .ready, hasUnit: true, in: d) == nil, "ready: nothing stops a scan")
+    check(AppModel.blockedReason(phase: .busy, hasUnit: true, in: d) == "Wait: a preview or a scan is under way.",
+          "busy: a scan does not start in silence: \(AppModel.blockedReason(phase: .busy, hasUnit: true, in: d) ?? "nil")")
+    for p in [AppModel.Phase.searching, .notConnected, .noDriver, .failed("x")] {
+        check(AppModel.blockedReason(phase: p, hasUnit: false, in: d) == "The scanner is not ready: press Try again.",
+              "\(p): a scan does not start in silence: \(AppModel.blockedReason(phase: p, hasUnit: false, in: d) ?? "nil")")
+    }
+    check(AppModel.blockedReason(phase: .ready, hasUnit: false, in: d) == "The scanner is not ready: press Try again.",
+          "ready but no unit chosen: says so")
+    d.set("es", forKey: Tx.languageKey)
+    f = AppModel.failure(busy47, holders: ["com.apple.Image_Capture", "com.apple.Preview"], in: d)
+    check(f.message == "El escáner está abierto en Captura de Imagen o Vista Previa. Ciérralo allí, o deja que termine, y pulsa Reintentar.",
+          "en español, con dos: \(f.message)")
+    f = AppModel.failure(busy47, holders: ["com.apple.Preview", "io.github.cedarcreeks.CedarScan"], in: d)
+    check(f.message == "El escáner está abierto en Vista Previa u otro CedarScan. Ciérralo allí, o deja que termine, y pulsa Reintentar.",
+          "«u» ante «otro»: \(f.message)")
+    f = AppModel.failure(busy47, holders: ["io.github.cedarcreeks.CedarScan"], in: d)
+    check(f.message == "El escáner está abierto en otro CedarScan. Ciérralo allí, o deja que termine, y pulsa Reintentar.",
+          "en español, otro CedarScan: \(f.message)")
+    f = AppModel.failure(busy47, holders: [], in: d)
+    check(f.message == "El escáner está ocupado: lo tiene abierto otro programa, o está terminando un escaneo que se paró "
+          + "(sigue hasta el final de su pasada). Cierra el otro programa, o espera unos minutos, y pulsa Reintentar. "
+          + "Si sigue, apaga y enciende el escáner.", "en español, sin nadie a quien nombrar: \(f.message)")
+    f = AppModel.failure(ScanError.hidden(v100), holders: [], in: d)
+    check(f.message == "Tu Perfection V100 está conectado y su driver instalado, pero macOS no lo ofrece: puede que lo tenga "
+          + "abierto otro programa. Ciérralo, o apaga y enciende el escáner, y pulsa Reintentar.", "en español, oculto: \(f.message)")
+    check(AppModel.blockedReason(phase: .busy, hasUnit: true, in: d) == "Espera: hay una vista previa o un escaneo en curso."
+          && AppModel.blockedReason(phase: .notConnected, hasUnit: false, in: d) == "El escáner no está listo: pulsa Reintentar.",
+          "en español, por qué no empieza")
+    d.removePersistentDomain(forName: failDomain)
+}
+do {
+    let v100 = EpsonModels.model(productID: 0x012D)
+    if case .hidden = Scanner.unseen(onUSB: v100, driverInstalled: true) {} else {
+        check(false, "an Epson on USB with the driver installed is hidden, not missing its driver: \(Scanner.unseen(onUSB: v100, driverInstalled: true))")
+    }
+    if case .driverMissing = Scanner.unseen(onUSB: v100, driverInstalled: false) {} else {
+        check(false, "an Epson on USB without the driver: its driver is missing")
+    }
+    if case .notConnected = Scanner.unseen(onUSB: nil, driverInstalled: true) {} else { check(false, "nothing on USB, with driver: not connected") }
+    if case .notConnected = Scanner.unseen(onUSB: nil, driverInstalled: false) {} else { check(false, "nothing on USB: not connected") }
+    check(Scanner.driverPath == "/Library/Image Capture/Devices/EPSON Scanner.app", "where Epson's driver lives (measured)")
+}
+
 print("CedarScanChecks: \(checks) checks, \(failures) failures")
 exit(failures == 0 ? 0 : 1)

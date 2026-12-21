@@ -6,6 +6,8 @@ import IOKit
 /// Errors a scan can end with, each saying what to do.
 public enum ScanError: Error, CustomStringConvertible {
     case driverMissing(EpsonModel?)
+    /// An Epson scanner on USB, its driver installed, and Image Capture not offering it.
+    case hidden(EpsonModel?)
     case notConnected
     case session(String)
     case unit(String)
@@ -21,6 +23,9 @@ public enum ScanError: Error, CustomStringConvertible {
         case .driverMissing(let m):
             return "The \(m?.name ?? "Epson scanner") is connected but macOS has no driver for it. Install Epson's free "
                 + "\"ICA Scanner Driver\" (ESICA, v5.8.23 or later) from \(Scanner.driverPage(productID: m?.productID)) and try again."
+        case .hidden(let m):
+            return "The \(m?.name ?? "Epson scanner") is connected and its driver is installed, but macOS does not offer it: "
+                + "another program may have it open. Close it, or switch the scanner off and on."
         case .notConnected: return "No scanner found. Connect the scanner by USB and switch it on."
         case .session(let s):
             // -21345: the driver could not reach the scanner, which is what another program holding it looks like
@@ -135,6 +140,27 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
         return nil
     }
 
+    /// What a scan does to its file once the driver has written it: enlarge (Epson Scan's way above the driver's
+    /// resolutions), then turn.
+    /// Runs on its own thread: turning a frame at 3200 ppi takes ~1 s and enlarging one to 12800 ppi ~40 s, and on the
+    /// window's thread the window stopped answering for all of it (measured, 21-dec).
+    public nonisolated static func finishFile(_ url: URL, factor: Int?, ppi: Int, rotation: Rotation) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            if let factor { try Upsampling.enlarge(url, factor: factor, ppi: ppi) }
+            try FileRotation.rotate(url, rotation)
+        }.value
+    }
+
+    /// Where Epson's ICA driver lives once installed.
+    public nonisolated static let driverPath = "/Library/Image Capture/Devices/EPSON Scanner.app"
+    public nonisolated static var driverInstalled: Bool { FileManager.default.fileExists(atPath: driverPath) }
+
+    /// Why Image Capture offers no scanner: nothing on USB, an Epson without its driver, or one with it that it hides.
+    public nonisolated static func unseen(onUSB m: EpsonModel?, driverInstalled: Bool) -> ScanError {
+        if let m { return driverInstalled ? .hidden(m) : .driverMissing(m) }
+        return .notConnected
+    }
+
     /// Looks for a scanner for up to `seconds`; prefers an Epson film scanner. Throws `.driverMissing` when an Epson
     /// scanner is on USB but Image Capture does not see it.
     public func find(seconds: Double = 10) async throws {
@@ -146,10 +172,7 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
                 if let f = self.found { self.found = nil; f.resume(returning: nil) }
             }
         }
-        guard let d else {
-            if let m = Self.epsonScannerOnUSB() { throw ScanError.driverMissing(m) }
-            throw ScanError.notConnected
-        }
+        guard let d else { throw Self.unseen(onUSB: Self.epsonScannerOnUSB(), driverInstalled: Self.driverInstalled) }
         device = d
         d.delegate = self
     }
@@ -279,8 +302,7 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
                 d.requestScan()
             }
             guard let url else { throw ScanError.scan("the driver did not write a file") }
-            if let factor { try Upsampling.enlarge(url, factor: factor, ppi: settings.resolution) }
-            try FileRotation.rotate(url, settings.rotation)
+            try await Self.finishFile(url, factor: factor, ppi: settings.resolution, rotation: settings.rotation)
             out.append(ScannedFile(url: url, areaCM: area, driverPPI: driverResolution))
         }
         progress?(areas.count, areas.count)
@@ -402,5 +424,18 @@ extension UnitInfo {
         let byH = Double(imageSize.height) / (Double(areaCM.height) / 2.54)
         // the longer side gives the finer estimate
         return areaCM.height >= areaCM.width ? byH : byW
+    }
+}
+
+/// The apps that open scanners, by bundle identifier, in the order a message names them. Another CedarScan counts too
+/// (a second copy, or the one inside CedarLabs).
+public enum ScannerHolders {
+    public static let bundleIDs = ["com.apple.Image_Capture", "com.apple.Preview", "com.cedarcreeks.CedarLabs",
+                                   "io.github.cedarcreeks.CedarScan"]
+
+    /// Of the running apps, the ones that may hold the scanner, without this process.
+    public static func among(_ running: [(bundleID: String?, pid: Int32)], ownPID: Int32) -> [String] {
+        let open = Set(running.filter { $0.pid != ownPID }.compactMap(\.bundleID))
+        return bundleIDs.filter(open.contains)
     }
 }

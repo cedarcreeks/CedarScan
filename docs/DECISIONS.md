@@ -216,6 +216,45 @@ so it took the top of the stretch. Lines at the edges of a crop that are dark (u
 Three thresholds for the self-test's own range check were tried first, each chosen without measuring the defect, and
 none held; it now records the range and leaves the judging to the fixture.
 
+## D19 · Say who has the scanner, and never fail in silence (21-dec, 0.4.1)
+
+The user, 21-dec: «dice que no hay escáner aunque se está usando». Measured on the V100 with the scanner held by the
+command line and by a second CedarScan: Image Capture still offers it, and opening it fails with -47, the code a scanner
+finishing a stopped scan also gives, so the app said only that («finishing a scan that was stopped»). The user's exact
+«No scanner» was not reproduced. Now, with -47 or -21345, the window names the running apps that may hold a scanner
+(Image Capture, Preview, CedarLabs, another CedarScan: `ScannerHolders`, from `NSWorkspace`, this process left out), and
+with none it names both causes. An Epson seen on USB with its driver installed but not offered is `ScanError.hidden`,
+no longer «driver missing». A preview or scan that cannot start says why (`AppModel.blockedReason`) instead of returning.
+The decisions are pure functions (`AppModel.failure`, `blockedReason`, `Scanner.unseen`), judged by CedarScanChecks in
+both languages; the checks were seen failing (19) on the old behaviour first. Checked end to end: a second app against
+the self-test's held scanner said «The scanner is open in another CedarScan…».
+
+## D20 · The window's thread (21-dec, 0.4.1)
+
+The user, 21-dec: «se pilla un poco, va con lag». The bar, written before measuring: no stall over 100 ms. `MainStall`
+asks the window's thread every 20 ms from another one, and proves each run that it sees a 300 ms stall made on purpose.
+
+Cause: turning and enlarging the scanned file ran on the window's thread. Turning a frame at 3200 ppi stopped the window
+3.1 s in the self-test; at 12800 ppi, enlarging takes 14 s and turning 24 s. It now runs on its own (`Scanner.finishFile`):
+0 ms, and the self-test fails if it goes back over 100. The preview's pixel work (`PreparedPreview`; the old code stopped the
+window 119 ms) and the search for frames after a change of margin or crop are off it too; only the newest search is shown,
+and a scan waits for it. Worst waits after, on the V100: preview 18–34 ms, frame change 11–37, margin 14–28, scan 25–42.
+
+One run in three was slow in everything (preview 215 ms, margin 110, file work 4.4 s against 1.1) with the Mac almost
+idle. Forcing the efficiency cores (`taskpolicy -b`) gives the same kind of slowdown (a preview at 150 ms), so that is the
+likely cause, not proven: those runs did not record which cores they had. So the other stretches are recorded, not judged,
+in the self-test. The self-test's margin check changed too: it read the frames before the window's own search had ended, and
+in a slow run it judged the old ones (4 of 8 rounds on the efficiency cores, exactly the early reads). It now waits for the
+search (`framesSettled`): 24 of 24, 16 of them slow. `scripts/lag.sh APP` measures them without a scanner in ~10 s and judges the medians. It does not catch
+the search for frames put back on the window's thread: at normal speed that is only 20–48 ms.
+
+## D21 · The app's own tests keep out of the person's settings (21-dec, 0.4.1)
+
+Every self-test left the app installed on that Mac scanning into the test's folder with the `selftest_` prefix: the settings
+were put back in a `defer`, and the test ends with `exit`, which skips it. With `--self-test` or `--lag-test` the app now
+saves nothing (`AppModel.keepsSettings`), and `lag.sh` compares the settings before and after (seen failing first). Only
+people who ran the self-test were affected.
+
 ## D18 · An installer anyone can use (21-dec)
 
 The user, 21-dec: anyone who does not know much should be able to download an installer from GitHub, with the

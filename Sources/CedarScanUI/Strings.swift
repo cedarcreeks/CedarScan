@@ -41,11 +41,32 @@ public enum Tx {
         return table[key] ?? en[key] ?? key
     }
 
+    /// «A», «A or B», «A, B or C»; in Spanish «o», and «u» before a word that sounds with o («Vista Previa u otro»).
+    public static func orList(_ xs: [String], in d: UserDefaults = .standard) -> String {
+        guard let last = xs.last else { return "" }
+        if xs.count == 1 { return last }
+        var conj = " or "
+        if language(in: d) == .es {
+            let l = last.lowercased()
+            conj = l.hasPrefix("o") || l.hasPrefix("ho") ? " u " : " o "
+        }
+        return xs.dropLast().joined(separator: ", ") + conj + last
+    }
+
     public static let en: [String: String] = [
         "searching": "Looking for the scanner…",
         "ready": "Ready",
         "noDriver": "Your Epson scanner is connected, but Epson's ICA driver is not installed.",
-        "busy": "The scanner is in use by another program (Image Capture, Preview, another CedarScan). Close it; if nothing else has it, switch the scanner off and on.",
+        "busy": "The scanner is busy: another program has it open, or it is finishing a scan that was stopped (it goes on to the end of its pass). Close the other program, or wait a few minutes, and press Try again. If it goes on, switch the scanner off and on.",
+        "heldBy": "The scanner is open in %@. Close it there, or let it finish, and press Try again.",
+        "holder.com.apple.Image_Capture": "Image Capture",
+        "holder.com.apple.Preview": "Preview",
+        "holder.com.cedarcreeks.CedarLabs": "CedarLabs",
+        "holder.io.github.cedarcreeks.CedarScan": "another CedarScan",
+        "hidden": "Your %@ is connected and its driver is installed, but macOS does not offer it: another program may have it open. Close it, or switch the scanner off and on, and press Try again.",
+        "epsonScanner": "Epson scanner",
+        "busyWait": "Wait: a preview or a scan is under way.",
+        "notReady": "The scanner is not ready: press Try again.",
         "getDriver": "Get Epson's driver",
         "notConnected": "No scanner. Connect it by USB and switch it on.",
         "retry": "Try again",
@@ -101,7 +122,6 @@ public enum Tx {
         "crop.bordered": "Whole frame, with border",
         "crop.tight": "36 × 24 mm",
         "crop.help": "With border, each frame takes the film from gap to gap, so nothing of the picture is cut: crop it afterwards. 36 × 24 mm is the nominal frame; cameras expose a little more.",
-        "busyScan": "The scanner is busy, most likely finishing a scan that was stopped (it goes on to the end of its pass). Try again in a few minutes.",
         "all": "All",
         "none": "None",
         "preview": "Preview",
@@ -123,7 +143,16 @@ public enum Tx {
         "searching": "Buscando el escáner…",
         "ready": "Listo",
         "noDriver": "Tu escáner Epson está conectado, pero falta el driver ICA de Epson.",
-        "busy": "Otro programa está usando el escáner (Captura de Imagen, Vista Previa, otro CedarScan). Ciérralo; si no lo tiene nadie, apaga y enciende el escáner.",
+        "busy": "El escáner está ocupado: lo tiene abierto otro programa, o está terminando un escaneo que se paró (sigue hasta el final de su pasada). Cierra el otro programa, o espera unos minutos, y pulsa Reintentar. Si sigue, apaga y enciende el escáner.",
+        "heldBy": "El escáner está abierto en %@. Ciérralo allí, o deja que termine, y pulsa Reintentar.",
+        "holder.com.apple.Image_Capture": "Captura de Imagen",
+        "holder.com.apple.Preview": "Vista Previa",
+        "holder.com.cedarcreeks.CedarLabs": "CedarLabs",
+        "holder.io.github.cedarcreeks.CedarScan": "otro CedarScan",
+        "hidden": "Tu %@ está conectado y su driver instalado, pero macOS no lo ofrece: puede que lo tenga abierto otro programa. Ciérralo, o apaga y enciende el escáner, y pulsa Reintentar.",
+        "epsonScanner": "escáner Epson",
+        "busyWait": "Espera: hay una vista previa o un escaneo en curso.",
+        "notReady": "El escáner no está listo: pulsa Reintentar.",
         "getDriver": "Descargar el driver de Epson",
         "notConnected": "No hay escáner. Conéctalo por USB y enciéndelo.",
         "retry": "Reintentar",
@@ -179,7 +208,6 @@ public enum Tx {
         "crop.bordered": "Fotograma entero, con borde",
         "crop.tight": "36 × 24 mm",
         "crop.help": "Con borde, cada fotograma va de hueco a hueco de la película y no se corta nada de la imagen: recórtala después. 36 × 24 mm es el fotograma nominal; las cámaras exponen algo más.",
-        "busyScan": "El escáner está ocupado, seguramente terminando un escaneo que se paró (sigue hasta el final de su pasada). Vuelve a probar en unos minutos.",
         "all": "Todos",
         "none": "Ninguno",
         "preview": "Vista previa",

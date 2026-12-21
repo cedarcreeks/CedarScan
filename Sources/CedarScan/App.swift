@@ -64,6 +64,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func start() async {
         guard !started else { return }
         started = true
+        model.keepsSettings = !CommandLine.arguments.contains { $0 == "--self-test" || $0 == "--lag-test" }
+        if let i = CommandLine.arguments.firstIndex(of: "--lag-test"), i + 2 < CommandLine.arguments.count {
+            await SelfTest.lag(model, image: URL(fileURLWithPath: CommandLine.arguments[i + 1]),
+                               report: URL(fileURLWithPath: CommandLine.arguments[i + 2]))
+        }
         await model.connect()
         if let i = CommandLine.arguments.firstIndex(of: "--self-test"), i + 1 < CommandLine.arguments.count {
             await SelfTest.run(model, report: URL(fileURLWithPath: CommandLine.arguments[i + 1]))

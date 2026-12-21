@@ -17,6 +17,7 @@ let sources: [String: Source] = [
 ]
 let usage = """
     usage: cedarscan-cli info | preview --source S --out FILE.png | detect FILE.png [--ppi N] | stats FILE |
+           postprocess FILE [--enlarge 2-4 --ppi N] [--rotate R]   (in place, as after a scan; prints the seconds)
            scan --source S --out DIR [--resolution N] [--type color48|color24|gray16|gray8|blackAndWhite] [--frames auto|all|1,2]
                 [--format tiff|jpeg|png] [--prefix P] [--start N] [--unsharp N] [--dust N] [--backlight N] [--descreen N]
                 [--color-restoration] [--rotate none|left|right|upsideDown] [--crop bordered|tight] [--margin-mm X] [--area x,y,w,h]
@@ -91,6 +92,21 @@ func run() async throws {
     // the whole frame with a border by default: nothing of the picture is cut (tight: the nominal 36 × 24 mm)
     guard let crop = FrameCrop(rawValue: value("--crop") ?? "bordered") else { fail("--crop is bordered or tight") }
     switch cmd {
+    case "postprocess":
+        // what a scan does to its file afterwards (enlarge, then turn), timed: in the app it runs while the window waits
+        guard args.count > 1 else { fail(usage) }
+        let url = URL(fileURLWithPath: args[1])
+        let t0 = Date()
+        if let f = value("--enlarge").flatMap(Int.init) {
+            try Upsampling.enlarge(url, factor: f, ppi: value("--ppi").flatMap(Int.init) ?? 300 * f)
+        }
+        let t1 = Date()
+        let rotations: [String: Rotation] = ["none": .none, "left": .left, "right": .right, "upsideDown": .upsideDown]
+        try FileRotation.rotate(url, value("--rotate").flatMap { rotations[$0] } ?? .none)
+        let t2 = Date()
+        print(json(["file": url.path, "enlarge_s": (t1.timeIntervalSince(t0) * 1000).rounded() / 1000,
+                    "rotate_s": (t2.timeIntervalSince(t1) * 1000).rounded() / 1000]))
+        return
     case "detect":
         guard args.count > 1, let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: args[1]) as CFURL, nil),
               let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { fail("cannot read the image") }

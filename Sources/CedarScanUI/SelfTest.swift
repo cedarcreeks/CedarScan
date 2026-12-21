@@ -5,7 +5,7 @@ import CedarScanKit
 /// `CedarScan --self-test REPORT.json`: drives the app the way a person does, through the same model calls as the
 /// window's controls, on the real scanner with film in the holder: preview, frames, a hand-drawn area, one frame
 /// scanned at 300 ppi and 48 bits. Writes what it saw to REPORT.json (and window captures next to it) and quits with 0
-/// only if every step did what it should. Restores the settings it changed.
+/// only if every step did what it should. The person's saved settings are not touched (`AppModel.keepsSettings`).
 @MainActor
 public enum SelfTest {
     public static func run(_ m: AppModel, report: URL) async {
@@ -26,8 +26,18 @@ public enum SelfTest {
 
         step("connected", m.phase == .ready, ["scanner": m.scannerName, "model": m.scanner.model?.name ?? "", "phase": "\(m.phase)"])
         guard m.phase == .ready else { return finish(report, steps, false) }
+        // The window's thread, watched from another one (21-dec, the user: «it lags»): first it has to see a stall made on
+        // purpose, or its readings say nothing; then the worst wait of each stretch, captures left out.
+        let stall = MainStall()
+        defer { stall.stop() }
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        _ = await stall.settled()
+        Thread.sleep(forTimeInterval: 0.3)
+        let calibration = Double(await stall.settled())
+        var stalls: [String: Int] = [:]
 
         await m.setSource(.rawFilm)
+        stalls["select_film"] = await stall.settled()
         // the resolution picker offers a short ladder (not the driver's every value), each step one the driver accepts or
         // CedarScan enlarges to, with the optical resolution among them
         let offered = m.resolutions, accepted = m.unit?.resolutions ?? []
@@ -38,9 +48,15 @@ public enum SelfTest {
              ["offered": offered, "driver_count": accepted.count])
         m.marginMM = 0
         m.settings.rotation = .none
+        _ = await stall.settled()
         await m.runPreview()
         try? await Task.sleep(nanoseconds: 500_000_000)
+        stalls["preview"] = await stall.settled()
         capture(dir.appendingPathComponent("selftest_preview.png"))
+        _ = await stall.settled()
+        let margin = await marginCheck(m, stall)
+        stalls["margin_change"] = margin.wait
+        step("margin", margin.pass, margin.info)
         let found = m.marquees.filter { !$0.manual }
         step("preview", m.shown != nil && m.previewSize.height > 2000 && m.geometryRotated,
              ["size": [m.previewSize.width, m.previewSize.height], "rotated": m.geometryRotated, "message": m.message,
@@ -84,7 +100,9 @@ public enum SelfTest {
             detailOK = false
         }
         let before = m.focusedIndex
+        _ = await stall.settled()
         m.focusStep(1)
+        stalls["focus_change"] = await stall.settled()
         detailOK = detailOK && m.focusedIndex == (before ?? -1) + 1 && m.detail != nil
         m.focus(firstChosen?.id)
         step("detail", detailOK, detailInfo)
@@ -112,7 +130,9 @@ public enum SelfTest {
         var hookFiles: [ScannedFile] = []
         m.onScanned = { files, _ in hookFiles = files; return "host got \(files.count)" }
         let t0 = Date()
+        _ = await stall.settled()
         await m.runScan()
+        stalls["scan"] = await stall.settled()
         capture(dir.appendingPathComponent("selftest_after_scan.png"))
         let secs = Date().timeIntervalSince(t0)
         var dims: [String: Any] = ["files": m.lastFiles.map(\.path), "seconds": Int(secs), "message": m.message]
@@ -129,13 +149,119 @@ public enum SelfTest {
             scanOK = false
         }
         step("scan", scanOK, dims)
+        // The file work after a scan (enlarge, turn), on a file the size of a frame at 3200 ppi, while the window has to
+        // keep answering (21-dec: turning one took 1.1 s and 12800 ppi 38 s, all of it with the window stopped).
+        var fileWorkSeconds = 0.0
+        if let f = m.lastFiles.first {
+            let big = dir.appendingPathComponent("selftest_file_work.tiff")
+            try? FileManager.default.removeItem(at: big)
+            try? FileManager.default.copyItem(at: f, to: big)
+            try? Upsampling.enlarge(big, factor: 4, ppi: 1200)  // making it, not measured
+            try? Upsampling.enlarge(big, factor: 3, ppi: 3600)
+            _ = await stall.settled()
+            let t = Date()
+            try? await Scanner.finishFile(big, factor: nil, ppi: 3600, rotation: .left)
+            fileWorkSeconds = Date().timeIntervalSince(t)
+            stalls["file_after_scan"] = await stall.settled()
+            try? FileManager.default.removeItem(at: big)
+        }
         step("host_hook", hookFiles.map(\.url) == m.lastFiles && !hookFiles.isEmpty && m.message == "host got 1",
              ["files": hookFiles.map(\.url.path), "message": m.message])
+        // judged: that the meter sees a stall, and that the file work after a scan does not stop the window (it did, 3 s).
+        // The other stretches are written down: they triple when macOS moves the app to the efficiency cores.
+        step("main_thread", calibration >= 250 && (stalls["file_after_scan"] ?? .max) <= 100, ["calibration_ms": Int(calibration), "blocked_on_purpose_ms": 300,
+                                                 "worst_wait_ms": stalls, "preview_show_ms": Int(m.previewShowMS), "file_work_s": (fileWorkSeconds * 100).rounded() / 100])
         finish(report, steps, ok)
     }
 
     /// The window's content as drawn, on the window's background (the view leaves it transparent: without it, white
     /// text in dark mode is invisible in the capture).
+    /// Every step of the margin finds the frames again (the view's onChange calls detectFrames) without stopping the
+    /// window; of two changes in a row the last one is what is left; and the crop put back gives the first frames.
+    static func marginCheck(_ m: AppModel, _ stall: MainStall) async -> (pass: Bool, wait: Int, info: [String: Any]) {
+        // read with no search left: a change of crop or margin also makes the view search a moment later, and that newer
+        // search drops the result of the one awaited here (reading at once failed 4 times in 8 with the Mac slow, 21-dec)
+        func frames() async -> [CGRect] {
+            _ = await stall.settled()
+            await m.framesSettled()
+            return m.marquees.filter { !$0.manual }.map(\.rect)
+        }
+        let crop = m.crop, margin = m.marginMM
+        let bordered = await frames()
+        m.crop = .tight
+        m.marginMM = 0
+        m.detectFrames()
+        let margin0 = await frames()
+        _ = await stall.settled()
+        m.marginMM = 3
+        await m.detectFrames()?.value
+        let wait = await stall.settled()
+        let margin3 = await frames()
+        m.detectFrames()
+        m.marginMM = 0
+        m.detectFrames()
+        let end = await frames()
+        m.crop = crop
+        m.marginMM = margin
+        m.detectFrames()
+        let back = await frames()
+        let info: [String: Any] = ["margin_changes_frames": margin0 != margin3, "last_one_stays": end == margin0,
+                                   "crop_back": back == bordered, "frames": back.count]
+        return (margin0 != margin3 && end == margin0 && back == bordered, wait, info)
+    }
+
+    /// `CedarScan --lag-test PREVIEW.png REPORT.json`: the window's stalls with a saved film preview, without a scanner, in
+    /// seconds: the preview taken in, the margin changed and the frames gone through, ten times. `cpu_ms` is a fixed sum
+    /// timed each round: it says how fast the Mac was going.
+    public static func lag(_ m: AppModel, image: URL, report: URL) async {
+        guard let src = CGImageSourceCreateWithURL(image as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil)
+        else { return finish(report, [["step": "image", "pass": false]], false) }
+        let saved = (m.settings, m.marginMM, m.crop)
+        defer { (m.settings, m.marginMM, m.crop) = saved; m.save() }
+        m.settings.source = .rawFilm
+        m.crop = .tight
+        let stall = MainStall()
+        defer { stall.stop() }
+        var rounds: [[String: Any]] = []
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        _ = await stall.settled()
+        Thread.sleep(forTimeInterval: 0.3)  // on purpose: a meter that misses this says nothing
+        let calibration = await stall.settled()
+        for _ in 0..<10 {
+            var r: [String: Any] = ["active": NSApp.isActive,
+                                    "visible": NSApp.windows.contains { $0.occlusionState.contains(.visible) }]
+            let t = Date()
+            var x = 1.0
+            for i in 1...4_000_000 { x += 1 / (x + Double(i)) }
+            r["cpu_ms"] = Int(Date().timeIntervalSince(t) * 1000) + (x < 0 ? 1 : 0)
+            _ = await stall.settled()
+            await m.show(img, unit: m.settings.source.functionalUnit, film: true)
+            r["preview"] = await stall.settled()
+            r["show"] = Int(m.previewShowMS)
+            let searches = m.detectionID
+            m.marginMM = m.marginMM == 1 ? 2 : 1
+            r["margin"] = await stall.settled()
+            r["searches"] = m.detectionID - searches  // the view starts it, as when a person changes the margin
+            await m.framesSettled()
+            _ = await stall.settled()
+            m.focusStep(1)
+            r["focus"] = await stall.settled()
+            r["detail"] = m.detail != nil
+            let t2 = Date()
+            await m.detectFrames()?.value
+            r["detect"] = Int(Date().timeIntervalSince(t2) * 1000)
+            rounds.append(r)
+        }
+        var margins: [[String: Any]] = [], marginsPass = true
+        m.crop = .bordered
+        m.marginMM = 0
+        await m.show(img, unit: m.settings.source.functionalUnit, film: true)
+        _ = await stall.settled()
+        await m.framesSettled()
+        for _ in 0..<8 { let r = await marginCheck(m, stall); margins.append(r.info); marginsPass = marginsPass && r.pass }
+        finish(report, [["step": "margins", "pass": marginsPass, "rounds": margins], ["step": "lag", "pass": !m.marquees.isEmpty, "calibration_ms": calibration, "frames": m.marquees.count, "rounds": rounds]], true)
+    }
+
     static func capture(_ url: URL) {
         guard let w = NSApp.windows.first(where: \.isVisible), let v = w.contentView,
               let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
@@ -163,4 +289,37 @@ public enum SelfTest {
         }
         exit(d["pass"] as? Bool == true ? 0 : 1)
     }
+}
+
+/// How long the window's thread takes to answer, at worst, asked from another thread every 20 ms. A wait of more than
+/// ~100 ms is a stall a person sees (the window does not answer).
+final class MainStall: @unchecked Sendable {
+    private let lock = NSLock()
+    private var worst = 0.0
+    private var on = true
+
+    init() {
+        Thread.detachNewThread { [self] in
+            while lock.withLock({ on }) {
+                let t0 = DispatchTime.now().uptimeNanoseconds
+                let answered = DispatchSemaphore(value: 0)
+                DispatchQueue.main.async { answered.signal() }
+                answered.wait()
+                let ms = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6
+                lock.withLock { worst = max(worst, ms) }
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+        }
+    }
+
+    /// The worst wait since the last call.
+    func take() -> Double { lock.withLock { defer { worst = 0 }; return worst } }
+
+    /// The same, read after a pause: a wait caused by the stretch just ended is only written down once the window's thread
+    /// answers it, after the stretch (21-dec: read straight away, 3.9 s of work on that thread read as 0 ms).
+    @MainActor func settled() async -> Int {
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        return Int(take())
+    }
+    func stop() { lock.withLock { on = false } }
 }

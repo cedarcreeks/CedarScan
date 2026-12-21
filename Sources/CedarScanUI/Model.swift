@@ -51,6 +51,11 @@ public final class AppModel: ObservableObject {
     public var onScanned: (([ScannedFile], ScanSettings) async throws -> String?)?
     private let defaultsPrefix: String
     private var previewImage: CGImage?
+    /// The newest search for frames: a preview or a later search makes an older one's result stale.
+    private(set) var detectionID = 0
+    private var detection: Task<Void, Never>?
+    /// How long the window's thread took to take in the last film preview (for the self-test).
+    private(set) var previewShowMS = 0.0
     private var previewUnit: UInt?
     private var cancelled = false
 
@@ -74,7 +79,12 @@ public final class AppModel: ObservableObject {
         look = PositivePreview.Look.default(for: settings.source)
     }
 
+    /// Off in the app's own tests: they end with `exit`, so nothing put back afterwards was ever saved, and the person's
+    /// app was left scanning into a test's folder (21-dec).
+    public var keepsSettings = true
+
     public func save() {
+        guard keepsSettings else { return }
         let d = UserDefaults.standard
         d.set(try? JSONEncoder().encode(settings), forKey: defaultsPrefix + "settings")
         d.set(folder.path, forKey: defaultsPrefix + "folder")
@@ -113,23 +123,42 @@ public final class AppModel: ObservableObject {
             unit = try await scanner.select(settings.source)
             phase = .ready
             message = Tx.t("ready")
-        } catch ScanError.driverMissing(let m) {
-            missingDriverFor = m
-            phase = .noDriver
-            message = Tx.t("noDriver")
-        } catch ScanError.session(let s) where s.contains("-21345") {
-            phase = .failed(Tx.t("busy"))
-            message = Tx.t("busy")
-        } catch ScanError.session(let s) where ScanError.finishingScan(s) {
-            phase = .failed(Tx.t("busyScan"))
-            message = Tx.t("busyScan")
-        } catch ScanError.notConnected {
-            phase = .notConnected
-            message = Tx.t("notConnected")
         } catch {
-            phase = .failed(String(describing: error))
-            message = String(describing: error)
+            if case ScanError.driverMissing(let m) = error { missingDriverFor = m }
+            let f = Self.failure(error, holders: ScannerHolders.among(Self.runningApps(), ownPID: getpid()))
+            phase = f.phase
+            message = f.message
         }
+    }
+
+    static func runningApps() -> [(bundleID: String?, pid: Int32)] {
+        NSWorkspace.shared.runningApplications.map { ($0.bundleIdentifier, $0.processIdentifier) }
+    }
+
+    /// What the window says when connecting fails, and its state. `holders`: the apps that may have the scanner open
+    /// (`ScannerHolders`).
+    public nonisolated static func failure(_ error: Error, holders: [String], in d: UserDefaults = .standard) -> (phase: Phase, message: String) {
+        guard let e = error as? ScanError else { let m = String(describing: error); return (.failed(m), m) }
+        switch e {
+        case .driverMissing: return (.noDriver, Tx.t("noDriver", in: d))
+        case .notConnected: return (.notConnected, Tx.t("notConnected", in: d))
+        case .hidden(let m):
+            let s = String(format: Tx.t("hidden", in: d), m?.name ?? Tx.t("epsonScanner", in: d))
+            return (.failed(s), s)
+        // -21345 and -47 both come from a scanner open in another program; -47 also from one finishing a stopped scan
+        // (measured, 21-dec): name the apps that may have it, and if none, say both causes
+        case .session(let s) where s.contains("-21345") || ScanError.finishingScan(s):
+            let m = holders.isEmpty ? Tx.t("busy", in: d)
+                : String(format: Tx.t("heldBy", in: d), Tx.orList(holders.map { Tx.t("holder." + $0, in: d) }, in: d))
+            return (.failed(m), m)
+        default: let m = String(describing: e); return (.failed(m), m)
+        }
+    }
+
+    /// Why a preview or a scan cannot start now, or nil if it can.
+    public nonisolated static func blockedReason(phase: Phase, hasUnit: Bool, in d: UserDefaults = .standard) -> String? {
+        if phase == .ready && hasUnit { return nil }
+        return phase == .busy ? Tx.t("busyWait", in: d) : Tx.t("notReady", in: d)
     }
 
     public func setSource(_ s: Source) async {
@@ -157,7 +186,10 @@ public final class AppModel: ObservableObject {
     }
 
     public func runPreview() async {
-        guard phase == .ready else { return }
+        guard phase == .ready else {
+            if let r = Self.blockedReason(phase: phase, hasUnit: unit != nil) { message = r }
+            return
+        }
         phase = .busy
         progress = nil
         message = Tx.t("previewing")
@@ -165,9 +197,8 @@ public final class AppModel: ObservableObject {
         do {
             unit = try await scanner.select(settings.source)
             let img = try await scanner.preview(settings)
-            setPreview(img, unit: settings.source.functionalUnit)
+            await show(img, unit: settings.source.functionalUnit, film: settings.source.isFilm)
             if settings.source.isFilm {
-                detectFrames()
                 message = String(format: Tx.t("framesFound"), marquees.count)
             } else {
                 message = Tx.t("hint.flatbed")
@@ -177,23 +208,61 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    func setPreview(_ img: CGImage, unit u: UInt) {
+    /// Takes in a new preview, with its frames if it is film.
+    func show(_ img: CGImage, unit u: UInt, film: Bool) async {
+        let ppi = unit?.previewPPI(imageSize: CGSize(width: img.width, height: img.height)) ?? 300
+        let margin = marginMM, crop = crop
+        // the pixel work on its own thread: on the window's it stopped the window ~120 ms (measured, 21-dec)
+        let prepared = await Task.detached(priority: .userInitiated) {
+            PreparedPreview(img, ppi: ppi, frames: film, marginMM: margin, crop: crop)
+        }.value
+        let t = Date()
+        setPreview(img, unit: u, prepared: prepared)
+        if film { setFrames(prepared.frames ?? []) }
+        previewShowMS = Date().timeIntervalSince(t) * 1000
+    }
+
+    /// Waits until no search for frames is under way, also those started while waiting.
+    func framesSettled() async {
+        var seen = -1
+        while seen != detectionID { seen = detectionID; await detection?.value }
+    }
+
+    func setPreview(_ img: CGImage, unit u: UInt, prepared p: PreparedPreview? = nil) {
+        let p = p ?? PreparedPreview(img, ppi: unit?.previewPPI(imageSize: CGSize(width: img.width, height: img.height)) ?? 300,
+                                     frames: false, marginMM: marginMM, crop: crop)
+        detectionID += 1
         previewImage = img
         previewUnit = u
-        previewRGBA = RGBAImage(cgImage: img)
-        filmBase = previewRGBA.flatMap(PositivePreview.filmBase)
+        previewRGBA = p.rgba
+        filmBase = p.filmBase
         focused = nil
         detail = nil
         previewSize = CGSize(width: img.width, height: img.height)
-        previewPPI = unit?.previewPPI(imageSize: previewSize) ?? 300
-        geometryRotated = PreviewGeometry.shouldRotate(previewSize)
-        if geometryRotated, let r = RGBAImage(cgImage: img)?.rotatedCCW().cgImage { shown = r } else { shown = img }
+        previewPPI = p.ppi
+        geometryRotated = p.rotated
+        shown = p.shown
         marquees = []
     }
 
-    public func detectFrames() {
-        guard let img = previewImage, let g = GrayImage(cgImage: img) else { return }
-        let found = FrameDetection.detect(g, pixelsPerMM: previewPPI / 25.4, marginMM: marginMM, crop: crop)
+    /// Finds the frames again (after a change of margin or crop), away from the window's thread: on it, each step stopped
+    /// the window ~120 ms (measured, 21-dec). Only the newest request is shown: an older one that ends later is dropped.
+    @discardableResult
+    public func detectFrames() -> Task<Void, Never>? {
+        guard let img = previewImage else { return nil }
+        detectionID += 1
+        let id = detectionID, ppi = previewPPI, margin = marginMM, crop = crop
+        let t = Task {
+            let found = await Task.detached(priority: .userInitiated) {
+                GrayImage(cgImage: img).map { FrameDetection.detect($0, pixelsPerMM: ppi / 25.4, marginMM: margin, crop: crop) }
+            }.value
+            if let found, id == detectionID { setFrames(found) }
+        }
+        detection = t
+        return t
+    }
+
+    func setFrames(_ found: [DetectedFrame]) {
         marquees = marquees.filter(\.manual) + found.map { Marquee(rect: $0.rect, selected: $0.hasContent, manual: false) }
         focus((marquees.first(where: \.selected) ?? marquees.first)?.id)
     }
@@ -224,7 +293,11 @@ public final class AppModel: ObservableObject {
     }
 
     public func runScan() async {
-        guard phase == .ready, let u = unit else { return }
+        await framesSettled()  // a margin just changed: scan the frames it gives, not the ones before
+        guard phase == .ready, let u = unit else {
+            if let r = Self.blockedReason(phase: phase, hasUnit: unit != nil) { message = r }
+            return
+        }
         if let p = problem { message = p; return }
         var areas = marquees.filter(\.selected).map { $0.rect.previewPixelsToCM(ppi: previewPPI) }
         if areas.isEmpty {
@@ -273,4 +346,27 @@ public final class AppModel: ObservableObject {
     }
 
     public func selectAll(_ on: Bool) { for i in marquees.indices { marquees[i].selected = on } }
+}
+
+/// What the window needs from a new preview, worked out away from the window's thread: the pixels, the film's base
+/// colour, the picture as shown (turned if the strip lies across), and the frames found on film.
+struct PreparedPreview: Sendable {
+    let rgba: RGBAImage?
+    let filmBase: SIMD3<Float>?
+    let shown: CGImage
+    let rotated: Bool
+    let ppi: Double
+    let frames: [DetectedFrame]?
+
+    init(_ img: CGImage, ppi: Double, frames film: Bool, marginMM: Double, crop: FrameCrop) {
+        let rgba = RGBAImage(cgImage: img)
+        self.rgba = rgba
+        filmBase = rgba.flatMap(PositivePreview.filmBase)
+        rotated = PreviewGeometry.shouldRotate(CGSize(width: img.width, height: img.height))
+        shown = rotated ? (rgba?.rotatedCCW().cgImage ?? img) : img
+        self.ppi = ppi
+        frames = film ? GrayImage(cgImage: img).map {
+            FrameDetection.detect($0, pixelsPerMM: ppi / 25.4, marginMM: marginMM, crop: crop)
+        } : nil
+    }
 }
