@@ -103,6 +103,7 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
 
     private let browser = ICDeviceBrowser()
     private var found: CheckedContinuation<ICScannerDevice?, Never>?
+    private var search = 0
     private var opened: CheckedContinuation<Void, Error>?
     private var selected: CheckedContinuation<ICScannerFunctionalUnit, Error>?
     private var overview: CheckedContinuation<CGImage, Error>?
@@ -164,12 +165,23 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
     /// Looks for a scanner for up to `seconds`; prefers an Epson film scanner. Throws `.driverMissing` when an Epson
     /// scanner is on USB but Image Capture does not see it.
     public func find(seconds: Double = 10) async throws {
+        // One already seen and still plugged in: Image Capture announces each scanner once, so waiting to hear of it again
+        // ended in «No scanner found» with the scanner there, every time «Try again» was pressed (21-dec).
+        let known = (browser.devices ?? []).compactMap { $0 as? ICScannerDevice }
+        if let d = known.first(where: Self.isEpsonFilm) ?? known.first {
+            device = d
+            d.delegate = self
+            return
+        }
+        search += 1
+        let mine = search
         let d: ICScannerDevice? = await withCheckedContinuation { c in
             found = c
             browser.start()
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
-                if let f = self.found { self.found = nil; f.resume(returning: nil) }
+                // only its own search: a later one has its own time
+                if mine == self.search, let f = self.found { self.found = nil; f.resume(returning: nil) }
             }
         }
         guard let d else { throw Self.unseen(onUSB: Self.epsonScannerOnUSB(), driverInstalled: Self.driverInstalled) }
@@ -352,11 +364,13 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
 
     // MARK: - Delegates (main thread)
 
+    private nonisolated static func isEpsonFilm(_ s: ICScannerDevice) -> Bool {
+        Int(s.usbVendorID) == EpsonModels.vendorID && (EpsonModels.model(productID: Int(s.usbProductID))?.film ?? false)
+    }
     public nonisolated func deviceBrowser(_ b: ICDeviceBrowser, didAdd d: ICDevice, moreComing: Bool) {
         MainActor.assumeIsolated {
             guard let s = d as? ICScannerDevice, let f = found else { return }
-            let epsonFilm = Int(s.usbVendorID) == EpsonModels.vendorID && (EpsonModels.model(productID: Int(s.usbProductID))?.film ?? false)
-            if epsonFilm || !moreComing { found = nil; f.resume(returning: s) }
+            if Self.isEpsonFilm(s) || !moreComing { found = nil; f.resume(returning: s) }
         }
     }
     public nonisolated func deviceBrowser(_ b: ICDeviceBrowser, didRemove d: ICDevice, moreGoing: Bool) {}

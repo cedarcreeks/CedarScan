@@ -113,7 +113,17 @@ public final class AppModel: ObservableObject {
 
     // MARK: - Scanner
 
+    private let connecting = OneAtATime()
+
+    /// Finds the scanner and opens it. Asked again while it is at it (a second «Try again», a host app that opens the window
+    /// twice), it waits for the same answer; during a preview or a scan it does nothing. Two at once left the window «not
+    /// connected» in the middle of a preview: the second found nothing and said so when its time was up (21-dec).
     public func connect() async {
+        guard phase != .busy else { return }
+        await connecting.run { [weak self] in await self?.connectNow() }
+    }
+
+    private func connectNow() async {
         phase = .searching
         message = Tx.t("searching")
         do {

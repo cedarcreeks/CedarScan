@@ -21,6 +21,7 @@ let usage = """
            scan --source S --out DIR [--resolution N] [--type color48|color24|gray16|gray8|blackAndWhite] [--frames auto|all|1,2]
                 [--format tiff|jpeg|png] [--prefix P] [--start N] [--unsharp N] [--dust N] [--backlight N] [--descreen N]
                 [--color-restoration] [--rotate none|left|right|upsideDown] [--crop bordered|tight] [--margin-mm X] [--area x,y,w,h]
+           info, preview and scan: [--wait SECONDS], to try again while another program has the scanner
     sources: \(sources.keys.sorted().joined(separator: ", "))
     """
 
@@ -144,8 +145,21 @@ func run() async throws {
     }
     let scanner = Scanner()
     scanner.closeOnTermination()
-    try await scanner.find()
-    try await scanner.open()
+    // --wait N: with the scanner open in another program, or not there yet, try again for up to N seconds
+    let limit = Date().addingTimeInterval(value("--wait").flatMap(Double.init) ?? 0)
+    var refusals: [String] = []
+    while true {
+        do {
+            try await scanner.find()
+            try await scanner.open()
+            break
+        } catch {
+            guard Date() < limit else { throw error }
+            refusals.append("\(error)")
+            FileHandle.standardError.write("waiting for the scanner: \(error)\n".data(using: .utf8)!)
+            try await Task.sleep(nanoseconds: 3_000_000_000)
+        }
+    }
     defer { scanner.close() }
     switch cmd {
     case "info":
@@ -156,7 +170,8 @@ func run() async throws {
                           "resolutions": u.preferredResolutions, "bit_depths": u.bitDepths, "vendor_features": u.vendorFeatures])
         }
         print(json(["scanner": scanner.name, "is_v100": scanner.isV100, "model": scanner.model?.name ?? "",
-                    "usb_product_id": scanner.device.map { String(format: "%04x", $0.usbProductID) } ?? "", "units": units]))
+                    "usb_product_id": scanner.device.map { String(format: "%04x", $0.usbProductID) } ?? "", "units": units,
+                    "refusals": refusals]))
     case "preview":
         let st = settings()
         guard let out = value("--out") else { fail("--out FILE.png is required") }

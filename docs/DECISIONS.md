@@ -281,3 +281,20 @@ interpolated, the steps above the optical resolution (4800, 6400, 9600, 12800). 
 CedarScan enlarges to are offered; a driver with none of them keeps its own list; a saved value off the ladder stays
 visible. The check that asked for the driver's whole list (the fix of 0.3 for a picker that showed only the current
 value) was replaced by one that asks for the ladder, also with the every-value list.
+
+## D22 · «Try again» finds the scanner it already knows, and one connection at a time (22-dec, 0.4.2)
+
+Two faults of `connect()`, found from CedarLabs, whose first scan after a pause did not start (four times out of four with
+Epson's driver not running yet; every state logged with its second).
+
+1. **Image Capture announces a scanner once.** Asked again, `Scanner.find` waited for an announcement that never came and
+   after 8 s said «No scanner found», with the scanner there and even open. So «Try again» never worked after «the scanner is
+   open in another program»: very likely the user's «dice que no hay escáner aunque se está usando», which D19 could not
+   reproduce. It now takes the one Image Capture already lists. Measured on the V100 before and after: not connected in
+   8.3 s; ready at once.
+2. **Two connections at once.** The second replaced the first's wait and, when its time was up, put the window in «not
+   connected» in the middle of a preview (at 6.0 s of one of 48 s); the scan after it was refused. Now whoever asks while one is
+   under way waits for it (`OneAtATime`), nothing connects during a preview or a scan, and a search's time only ends its own.
+
+The self-test connects twice at once and checks the state after the preview («reconnect», «still_ready»); seen failing with
+the old finder. `OneAtATime` is judged by CedarScanChecks.

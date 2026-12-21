@@ -1009,6 +1009,27 @@ do {
     if case .notConnected = Scanner.unseen(onUSB: nil, driverInstalled: false) {} else { check(false, "nothing on USB: not connected") }
     check(Scanner.driverPath == "/Library/Image Capture/Devices/EPSON Scanner.app", "where Epson's driver lives (measured)")
 }
+MainActor.assumeIsolated {
+    // One connection at a time: three ask at once and one runs; once it is over, the next one runs again.
+    final class Count { var runs = 0, done = 0 }
+    let one = OneAtATime(), n = Count()
+    func ask(_ times: Int) {
+        for _ in 0..<times {
+            Task { @MainActor in
+                await one.run { n.runs += 1; try? await Task.sleep(nanoseconds: 50_000_000) }
+                n.done += 1
+            }
+        }
+    }
+    func wait(_ done: Int) {
+        let limit = Date().addingTimeInterval(5)
+        while n.done < done && Date() < limit { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    }
+    ask(3); wait(3)
+    check(n.runs == 1 && n.done == 3, "three at once: one run and three answers (\(n.runs) runs, \(n.done) answers)")
+    ask(1); wait(4)
+    check(n.runs == 2 && n.done == 4, "asked again afterwards: it runs again (\(n.runs) runs, \(n.done) answers)")
+}
 
 print("CedarScanChecks: \(checks) checks, \(failures) failures")
 exit(failures == 0 ? 0 : 1)

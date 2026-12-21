@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The whole thing on a real V100 with a 35 mm strip in the film holder (about 4 minutes, the scanner moves):
+# The whole thing on a real V100 with a 35 mm strip in the film holder (about 9 minutes, the scanner moves):
 #   1. the CLI sees the scanner and its three units;
-#   2. it previews the film and finds the frames;
+#   2. it previews the film and finds the frames; a second program that asks for the scanner meanwhile is refused, tries
+#      again and gets it afterwards;
 #   3. it scans frame 2 at 600 ppi, 48-bit, turned right: the file has the frame's size lying down and 16 bits;
 #   4. an Epson correction reaches the driver: backlight correction makes the same frame clearly brighter;
 #   5. above the optical resolution, Epson Scan's way: a square of frame 2 at 6400 ppi has twice the pixels of the same
@@ -48,7 +49,19 @@ assert units == [0, 1, 2], units
 print(f"1. {d['scanner']}: units {units}")
 PY
 
-CLI preview --source raw-film --out "$OUT/preview.png" > "$OUT/preview.json"
+# meanwhile another program asks for the scanner: it is refused, tries again and gets it once the preview ends (D22)
+CLI preview --source raw-film --out "$OUT/preview.png" > "$OUT/preview.json" & PREVIEW=$!
+sleep 8
+CLI info --wait 120 > "$OUT/busy.json" 2> "$OUT/busy.err"
+wait "$PREVIEW"
+python3 - "$OUT/busy.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+busy = [str(c) for n in (-47, -21345) for c in (n, 2**32 + n)]  # macOS writes the code without its sign
+assert d["refusals"] and all(any(c in r for c in busy) for r in d["refusals"]), f"not refused as busy: {d['refusals']}"
+assert d["is_v100"] and len(d["units"]) == 3, d
+print(f"   a second program: refused {len(d['refusals'])} times while the preview had the scanner, then in")
+PY
 python3 - "$OUT/preview.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))

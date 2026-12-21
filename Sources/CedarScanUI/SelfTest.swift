@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import CedarScanKit
 
@@ -25,6 +26,17 @@ public enum SelfTest {
         }
 
         step("connected", m.phase == .ready, ["scanner": m.scannerName, "model": m.scanner.model?.name ?? "", "phase": "\(m.phase)"])
+        guard m.phase == .ready else { return finish(report, steps, false) }
+        // Asked to connect twice at once, as a host app or an impatient «Try again» does: one connection, and nothing left
+        // over that says «not connected» in the middle of the preview (21-dec, CedarLabs). Every state, with its second.
+        let begun = Date()
+        var phases: [String] = []
+        let following = m.$phase.sink { phases.append(String(format: "%.1f s \($0)", Date().timeIntervalSince(begun))) }
+        defer { following.cancel() }
+        async let once: Void = m.connect()
+        async let twice: Void = m.connect()
+        _ = await (once, twice)
+        step("reconnect", m.phase == .ready, ["phase": "\(m.phase)", "seconds": Date().timeIntervalSince(begun)])
         guard m.phase == .ready else { return finish(report, steps, false) }
         // The window's thread, watched from another one (21-dec, the user: «it lags»): first it has to see a stall made on
         // purpose, or its readings say nothing; then the worst wait of each stretch, captures left out.
@@ -58,6 +70,8 @@ public enum SelfTest {
         stalls["margin_change"] = margin.wait
         step("margin", margin.pass, margin.info)
         let found = m.marquees.filter { !$0.manual }
+        step("still_ready", m.phase == .ready, ["phases": phases])
+        guard m.phase == .ready else { return finish(report, steps, false) }
         step("preview", m.shown != nil && m.previewSize.height > 2000 && m.geometryRotated,
              ["size": [m.previewSize.width, m.previewSize.height], "rotated": m.geometryRotated, "message": m.message,
               "ppi": m.previewPPI, "driver_ppi": m.unit?.previewResolution ?? -1])
