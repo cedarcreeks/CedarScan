@@ -5,7 +5,7 @@ import IOKit
 
 /// Errors a scan can end with, each saying what to do.
 public enum ScanError: Error, CustomStringConvertible {
-    case driverMissing
+    case driverMissing(EpsonModel?)
     case notConnected
     case session(String)
     case unit(String)
@@ -13,13 +13,26 @@ public enum ScanError: Error, CustomStringConvertible {
     case invalid(String)
     case timeout(String)
 
+    /// -47: the scanner is busy, most often finishing a scan that was stopped.
+    public static func finishingScan(_ s: String) -> Bool { s.contains("Code=4294967249") || s.contains("Code=-47") }
+
     public var description: String {
         switch self {
-        case .driverMissing:
-            return "The V100 is connected but macOS has no driver for it. Install Epson's free \"ICA Scanner Driver\" "
-                + "(ESICA, v5.8.23 or later) from \(Scanner.driverPage) and try again."
-        case .notConnected: return "No scanner found. Connect the V100 by USB and switch it on."
-        case .session(let s): return "Could not open the scanner: \(s)"
+        case .driverMissing(let m):
+            return "The \(m?.name ?? "Epson scanner") is connected but macOS has no driver for it. Install Epson's free "
+                + "\"ICA Scanner Driver\" (ESICA, v5.8.23 or later) from \(Scanner.driverPage(productID: m?.productID)) and try again."
+        case .notConnected: return "No scanner found. Connect the scanner by USB and switch it on."
+        case .session(let s):
+            // -21345: the driver could not reach the scanner, which is what another program holding it looks like
+            if s.contains("-21345") {
+                return "Could not open the scanner: \(s). Another app may be using the scanner (Image Capture, Preview, "
+                    + "another CedarScan): close it. If nothing else has it open, switch the scanner off and on again."
+            }
+            if ScanError.finishingScan(s) {
+                return "Could not open the scanner: \(s). The scanner is busy, most likely finishing a scan that was "
+                    + "stopped: it goes on to the end of its pass. Wait and try again in a few minutes."
+            }
+            return "Could not open the scanner: \(s)"
         case .unit(let s): return "Could not select that part of the scanner: \(s)"
         case .scan(let s): return "The scan failed: \(s)"
         case .invalid(let s): return "Invalid settings: \(s)"
@@ -55,19 +68,33 @@ public struct UnitInfo: Sendable, Equatable {
 public struct ScannedFile: Sendable {
     public var url: URL
     public var areaCM: CGRect
+    /// The resolution the driver scanned at: below the file's when CedarScan enlarged it (`Upsampling`).
+    public var driverPPI: Int
 }
 
-/// The Epson Perfection V100 (or any scanner macOS's Image Capture sees), driven through ImageCaptureCore.
+/// An Epson scanner through Epson's ICA driver (made with the Perfection V100; any scanner macOS's Image Capture sees),
+/// driven through ImageCaptureCore.
 /// Every call is on the main actor: ImageCaptureCore calls its delegates on the main thread.
 @MainActor
 public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDelegate {
     public nonisolated static let driverPage = "https://epson.com/Support/Scanners/Perfection-Series/Epson-Perfection-V100-Photo/s/SPT_B11B184051"
+    /// Where to get the driver: the V100's page, else Epson's support home (each model's page offers the same driver).
+    public nonisolated static func driverPage(productID: Int?) -> String {
+        productID == v100ProductID ? driverPage : "https://epson.com/Support/sl/s"
+    }
     public nonisolated static let epsonVendorID = 0x04B8
     public nonisolated static let v100ProductID = 0x012D
 
     public private(set) var device: ICScannerDevice?
     public var name: String { device?.name ?? "" }
     public var isV100: Bool { device.map { $0.usbVendorID == Self.epsonVendorID && $0.usbProductID == Self.v100ProductID } ?? false }
+    /// The Epson model, when the scanner is one Epson's ICA driver lists.
+    public var model: EpsonModel? {
+        device.flatMap { Int($0.usbVendorID) == EpsonModels.vendorID ? EpsonModels.model(productID: Int($0.usbProductID)) : nil }
+    }
+    private var signalSources: [DispatchSourceSignal] = []
+    /// The resolutions the driver listed when the last scan started (they can change with the unit's settings).
+    public private(set) var lastSupportedResolutions: [Int] = []
 
     private let browser = ICDeviceBrowser()
     private var found: CheckedContinuation<ICScannerDevice?, Never>?
@@ -88,23 +115,28 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
 
     // MARK: - Finding and opening
 
-    /// Whether a V100 is on the USB bus, driver or not (IOKit registry, read only).
-    public nonisolated static func v100OnUSB() -> Bool {
+    /// The Epson scanner on the USB bus, driver or not (IOKit registry, read only): one Epson's ICA driver lists.
+    public nonisolated static func epsonScannerOnUSB() -> EpsonModel? {
         for cls in ["IOUSBHostDevice", "IOUSBDevice"] {
             guard let match = IOServiceMatching(cls) as NSMutableDictionary? else { continue }
-            match["idVendor"] = epsonVendorID
-            match["idProduct"] = v100ProductID
+            match["idVendor"] = EpsonModels.vendorID
             var it: io_iterator_t = 0
             guard IOServiceGetMatchingServices(kIOMainPortDefault, match, &it) == KERN_SUCCESS else { continue }
             defer { IOObjectRelease(it) }
-            let s = IOIteratorNext(it)
-            if s != 0 { IOObjectRelease(s); return true }
+            var s = IOIteratorNext(it)
+            while s != 0 {
+                defer { IOObjectRelease(s) }
+                let pid = IORegistryEntryCreateCFProperty(s, "idProduct" as CFString, kCFAllocatorDefault, 0)?
+                    .takeRetainedValue() as? Int
+                if let pid, let m = EpsonModels.model(productID: pid) { return m }
+                s = IOIteratorNext(it)
+            }
         }
-        return false
+        return nil
     }
 
-    /// Looks for a scanner for up to `seconds`; prefers the V100. Throws `.driverMissing` when the V100 is on USB but
-    /// Image Capture does not see it.
+    /// Looks for a scanner for up to `seconds`; prefers an Epson film scanner. Throws `.driverMissing` when an Epson
+    /// scanner is on USB but Image Capture does not see it.
     public func find(seconds: Double = 10) async throws {
         let d: ICScannerDevice? = await withCheckedContinuation { c in
             found = c
@@ -114,7 +146,10 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
                 if let f = self.found { self.found = nil; f.resume(returning: nil) }
             }
         }
-        guard let d else { throw Self.v100OnUSB() ? ScanError.driverMissing : ScanError.notConnected }
+        guard let d else {
+            if let m = Self.epsonScannerOnUSB() { throw ScanError.driverMissing(m) }
+            throw ScanError.notConnected
+        }
         device = d
         d.delegate = self
     }
@@ -132,9 +167,37 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
         }
     }
 
+    /// The resolution of a preview: 300 ppi, or the closest below that the driver offers, or its lowest. Never the
+    /// driver's own `overviewResolution`: Epson's driver offers its last resolution as the preview's (`defXYResolutionKey`
+    /// in its preferences), and on 21-dec, at 6400 ppi, a preview of the whole film area went on for more than 4 minutes
+    /// and left the scanner refusing every program. `driverDefault` is what the driver offered, ignored on purpose.
+    public nonisolated static func previewResolution(supported: [Int], driverDefault: Int) -> Int {
+        let target = 300
+        return supported.filter { $0 <= target }.max() ?? supported.min() ?? target
+    }
+
     public func close() {
         device?.requestCloseSession()
         browser.stop()
+    }
+
+    /// On SIGTERM or SIGINT (a time limit, Ctrl-C): cancel the scan and close the session before exiting. Killed outright,
+    /// Epson's driver went on scanning for nobody and the scanner refused every program until it was switched off and on
+    /// (21-dec: a self-test cut by its time limit).
+    public func closeOnTermination() {
+        for sig in [SIGTERM, SIGINT] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.cancel()
+                    self?.close()
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { exit(128 + sig) }
+            }
+            source.resume()
+            signalSources.append(source)
+        }
     }
 
     // MARK: - Units
@@ -173,7 +236,9 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
     public func preview(_ settings: ScanSettings) async throws -> CGImage {
         guard let d = device else { throw ScanError.notConnected }
         let u = d.selectedFunctionalUnit
-        try apply(settings, to: u, area: CGRect(origin: .zero, size: u.physicalSize), resolution: u.overviewResolution)
+        let r = Self.previewResolution(supported: u.supportedResolutions.map { $0 }, driverDefault: u.overviewResolution)
+        u.overviewResolution = r
+        try apply(settings, to: u, area: CGRect(origin: .zero, size: u.physicalSize), resolution: r)
         d.transferMode = .fileBased
         return try await withCheckedThrowingContinuation { c in
             overview = c
@@ -188,15 +253,22 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
     ) async throws -> [ScannedFile] {
         guard let d = device else { throw ScanError.notConnected }
         let u = d.selectedFunctionalUnit
-        if let p = settings.problem(supportedResolutions: u.supportedResolutions.map { $0 }) { throw ScanError.invalid(p) }
+        let supported = u.supportedResolutions.map { $0 }, optical = model?.opticalResolution
+        lastSupportedResolutions = supported
+        // with no list, `problem` lets any resolution through (it is also used before connecting): never send one blind
+        guard !supported.isEmpty else { throw ScanError.invalid("the driver reported no resolutions for this part of the scanner") }
+        if let p = settings.problem(supportedResolutions: supported, optical: optical) { throw ScanError.invalid(p) }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let names = FileNames.next(
             count: areas.count, prefix: settings.prefix, start: settings.startNumber, format: settings.format,
             existing: FileNames.existing(in: folder))
         var out: [ScannedFile] = []
+        // above what the driver offers, Epson Scan's way: scan at the base resolution and enlarge the file
+        let factor = Upsampling.factor(resolution: settings.resolution, supported: supported, optical: optical)
+        let driverResolution = factor == nil ? settings.resolution : (Upsampling.base(supported: supported, optical: optical) ?? settings.resolution)
         for (i, area) in areas.enumerated() {
             progress?(i, areas.count)
-            try apply(settings, to: u, area: area, resolution: settings.resolution)
+            try apply(settings, to: u, area: area, resolution: driverResolution)
             d.transferMode = .fileBased
             d.downloadsDirectory = folder
             d.documentName = names[i]
@@ -207,8 +279,9 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
                 d.requestScan()
             }
             guard let url else { throw ScanError.scan("the driver did not write a file") }
+            if let factor { try Upsampling.enlarge(url, factor: factor, ppi: settings.resolution) }
             try FileRotation.rotate(url, settings.rotation)
-            out.append(ScannedFile(url: url, areaCM: area))
+            out.append(ScannedFile(url: url, areaCM: area, driverPPI: driverResolution))
         }
         progress?(areas.count, areas.count)
         return out
@@ -218,6 +291,11 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
 
     private func apply(_ s: ScanSettings, to u: ICScannerFunctionalUnit, area: CGRect, resolution: Int) throws {
         u.measurementUnit = .centimeters
+        // Only a resolution the driver lists at this moment (when scanning, Epson's driver lists every one up to 9600 ppi on
+        // the V100, not the 19 it shows when a unit is selected).
+        guard u.supportedResolutions.contains(resolution) else {
+            throw ScanError.invalid("the driver does not offer \(resolution) ppi for this part of the scanner")
+        }
         u.resolution = resolution
         switch s.imageType.bitsPerChannel {
         case 16: u.bitDepth = .depth16Bits
@@ -233,15 +311,15 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
                 // `currentValue` is an unretained (assign) property: it must point at one of the feature's own `values`,
                 // which the feature keeps alive. A fresh NSNumber would be freed as soon as it was set.
                 guard let choice = e.values.first(where: { $0.intValue == v }) else {
-                    throw ScanError.invalid("\(f.humanReadableName) cannot be \(v) (the driver offers \(e.values.map(\.intValue)))")
+                    throw ScanError.invalid("\(f.humanReadableName ?? f.internalName ?? "a setting") cannot be \(v) (the driver offers \(e.values.map(\.intValue)))")
                 }
                 e.currentValue = choice
                 guard (e.currentValue as? NSNumber)?.intValue == v else {
-                    throw ScanError.invalid("the driver did not take \(f.humanReadableName) = \(v)")
+                    throw ScanError.invalid("the driver did not take \(f.humanReadableName ?? f.internalName ?? "a setting") = \(v)")
                 }
             } else if let b = f as? ICScannerFeatureBoolean {
                 b.value = v != 0
-                guard b.value == (v != 0) else { throw ScanError.invalid("the driver did not take \(f.humanReadableName)") }
+                guard b.value == (v != 0) else { throw ScanError.invalid("the driver did not take \(f.humanReadableName ?? f.internalName ?? "a setting")") }
             }
         }
         // a correction the user asked for that this unit does not have is an error, not a silent no-op
@@ -255,8 +333,8 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
     public nonisolated func deviceBrowser(_ b: ICDeviceBrowser, didAdd d: ICDevice, moreComing: Bool) {
         MainActor.assumeIsolated {
             guard let s = d as? ICScannerDevice, let f = found else { return }
-            let isV100 = s.usbVendorID == Self.epsonVendorID && s.usbProductID == Self.v100ProductID
-            if isV100 || !moreComing { found = nil; f.resume(returning: s) }
+            let epsonFilm = Int(s.usbVendorID) == EpsonModels.vendorID && (EpsonModels.model(productID: Int(s.usbProductID))?.film ?? false)
+            if epsonFilm || !moreComing { found = nil; f.resume(returning: s) }
         }
     }
     public nonisolated func deviceBrowser(_ b: ICDeviceBrowser, didRemove d: ICDevice, moreGoing: Bool) {}

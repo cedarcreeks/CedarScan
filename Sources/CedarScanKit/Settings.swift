@@ -152,12 +152,50 @@ public struct ScanSettings: Codable, Equatable, Sendable {
         rotation = try c.decodeIfPresent(Rotation.self, forKey: .rotation) ?? rotation
     }
 
+    /// Whether `r` has more pixels than detail: enlarged by CedarScan, or above the model's optical resolution when known
+    /// (the V100's driver goes to 4800 ppi on a 3200 ppi sensor).
+    public static func isInterpolated(_ r: Int, supported: [Int], optical: Int?) -> Bool {
+        if Upsampling.factor(resolution: r, supported: supported, optical: optical) != nil { return true }
+        if let o = optical { return r > o }
+        return false
+    }
+
+    /// Megapixels of a 35 mm frame (36 × 24 mm) at `ppi`.
+    public static func megapixels35mm(_ ppi: Int) -> Double {
+        let p = Double(ppi) / 25.4
+        return (36 * p) * (24 * p) / 1_000_000
+    }
+
+    /// The steps worth offering: each doubles the pixels of the one before, or so, up to 3200 ppi (the V100's optical
+    /// resolution, and most of the film scanners'), then the steps above it. Film starts at 300 ppi (a contact sheet);
+    /// prints and documents at 150 (a screen).
+    public static func ladder(film: Bool) -> [Int] {
+        (film ? [300, 600, 1200, 2400, 3200] : [150, 300, 600, 1200, 2400, 3200]) + [4800, 6400, 9600, 12800]
+    }
+
+    /// What a resolution picker offers for a unit: the steps of `ladder` the driver accepts or CedarScan enlarges to,
+    /// not the driver's whole list (the V100's has 19 values, 72, 266 and 350 among them; the user asked for fewer that
+    /// make sense, 21-dec). A driver with nothing on the ladder keeps its own list. Before connecting, a short list; a
+    /// saved value off the list stays visible (the scan then says why it cannot use it).
+    public static func resolutionChoices(supported: [Int], preferred: [Int], current: Int, optical: Int?, film: Bool) -> [Int] {
+        let available = supported.isEmpty ? (preferred.isEmpty ? [300, 600, 1200, 2400, 3200] : preferred) : supported
+        let enlarged = Upsampling.resolutions.filter { Upsampling.factor(resolution: $0, supported: supported, optical: optical) != nil }
+        var r = ladder(film: film).filter { available.contains($0) || enlarged.contains($0) }
+        if r.isEmpty { r = available + enlarged }
+        if !r.contains(current) { r.append(current) }
+        return Array(Set(r)).sorted()
+    }
+
     /// What is wrong with these settings, or nil. The scanner accepts some of these and does something else.
-    public func problem(supportedResolutions: [Int]) -> String? {
+    public func problem(supportedResolutions: [Int], optical: Int?) -> String? {
         if !source.imageTypes.contains(imageType) { return "\(imageType.rawValue) is not offered for \(source.rawValue)" }
         if !format.supports(imageType) { return "JPEG holds 8 bits per channel: choose TIFF or PNG for \(imageType.rawValue)" }
-        if !supportedResolutions.isEmpty && !supportedResolutions.contains(resolution) {
+        let enlarged = Upsampling.factor(resolution: resolution, supported: supportedResolutions, optical: optical) != nil
+        if !supportedResolutions.isEmpty && !supportedResolutions.contains(resolution) && !enlarged {
             return "the scanner does not offer \(resolution) ppi"
+        }
+        if enlarged && imageType.bitsPerChannel == 1 {
+            return "black & white is not enlarged: choose greyscale, or a resolution the scanner offers"
         }
         for (k, v) in corrections.vendorValues where !(Corrections.ranges[k]!.contains(v)) {
             return "\(k) = \(v) is out of range"

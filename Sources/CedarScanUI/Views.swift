@@ -1,6 +1,6 @@
 import AppKit
 import SwiftUI
-import V100Kit
+import CedarScanKit
 
 /// `@State` is a macro whose plugin ships only with Xcode; the property wrapper itself is the same, so the Command
 /// Line Tools build with this name. Works with Xcode too.
@@ -9,6 +9,8 @@ typealias ViewState = SwiftUI.State
 /// The whole scanning window: settings on the left, the preview with its frames on the right, the status bar below.
 public struct ScanView: View {
     @ObservedObject var model: AppModel
+    /// Read here so that choosing another language redraws the whole window in it.
+    @AppStorage(Tx.languageKey) private var language = Language.en.rawValue
 
     public init(model: AppModel) { self.model = model }
 
@@ -23,6 +25,7 @@ public struct ScanView: View {
             Divider()
             StatusBar(model: model)
         }
+        .id(language)
         .frame(minWidth: 860, minHeight: 560)
     }
 }
@@ -47,7 +50,11 @@ struct SettingsPanel: View {
                     ForEach(model.settings.source.imageTypes, id: \.self) { Text(Tx.t("it." + $0.rawValue)).tag($0) }
                 }
                 Picker(Tx.t("resolution"), selection: $model.settings.resolution) {
-                    ForEach(model.resolutions, id: \.self) { Text("\($0) \(Tx.t("ppi"))").tag($0) }
+                    let all = model.resolutions, film = model.settings.source.isFilm
+                    let real = all.filter { !model.isInterpolated($0) }, more = all.filter { model.isInterpolated($0) }
+                    ForEach(real, id: \.self) { r in Text(Tx.resolutionLabel(r, film: film, interpolated: false)).tag(r) }
+                    if !real.isEmpty && !more.isEmpty { Divider() }
+                    ForEach(more, id: \.self) { r in Text(Tx.resolutionLabel(r, film: film, interpolated: true)).tag(r) }
                 }
             }
             Section(Tx.t("adjustments")) {
@@ -74,8 +81,15 @@ struct SettingsPanel: View {
             }
             if model.settings.source.isFilm {
                 Section(Tx.t("frames")) {
-                    Stepper(String(format: "\(Tx.t("margin")): %.1f", model.marginMM), value: $model.marginMM, in: 0...3, step: 0.5)
-                        .onChange(of: model.marginMM) { _ in model.detectFrames() }
+                    Picker(Tx.t("crop"), selection: $model.crop) {
+                        ForEach(FrameCrop.allCases, id: \.self) { Text(Tx.t("crop.\($0.rawValue)")).tag($0) }
+                    }
+                    .help(Tx.t("crop.help"))
+                    .onChange(of: model.crop) { _ in model.save(); model.detectFrames() }
+                    if model.crop == .tight {
+                        Stepper(String(format: "\(Tx.t("margin")): %.1f", model.marginMM), value: $model.marginMM, in: 0...3, step: 0.5)
+                            .onChange(of: model.marginMM) { _ in model.detectFrames() }
+                    }
                     HStack {
                         Button(Tx.t("all")) { model.selectAll(true) }
                         Button(Tx.t("none")) { model.selectAll(false) }
@@ -115,6 +129,25 @@ struct PreviewPane: View {
     @ViewState private var drag: (CGPoint, CGPoint)?
 
     var body: some View {
+        if model.settings.source.isFilm && model.shown != nil {
+            // the strip as the scanner sees it, at its own height (at most 45 % of the pane), and below it the chosen
+            // frame, large and positive, in all the rest
+            GeometryReader { geo in
+                let d = PreviewGeometry(imageSize: model.previewSize, viewSize: geo.size, rotated: model.geometryRotated).displaySize
+                let natural = d.width > 0 ? geo.size.width * d.height / d.width + 16 : 120
+                let stripHeight = min(max(natural, 90), geo.size.height * 0.45)
+                VStack(spacing: 0) {
+                    strip.frame(height: stripHeight)
+                    Divider()
+                    FrameDetail(model: model).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+        } else {
+            strip
+        }
+    }
+
+    private var strip: some View {
         GeometryReader { geo in
             let g = PreviewGeometry(imageSize: model.previewSize, viewSize: geo.size, rotated: model.geometryRotated)
             ZStack(alignment: .topLeading) {
@@ -144,20 +177,30 @@ struct PreviewPane: View {
         }
     }
 
+    /// A frame on the strip: clicking it shows it large below; its box (top left) puts it in or out of the scan.
     private func marquee(_ m: Marquee, number: Int, in g: PreviewGeometry) -> some View {
         let r = g.toView(m.rect)
         let color: Color = m.selected ? .accentColor : .gray
+        let isFocused = model.focused == m.id
         return ZStack(alignment: .topLeading) {
             Rectangle()
                 .fill(color.opacity(m.selected ? 0.12 : 0.02))
                 .overlay(Rectangle().strokeBorder(color, lineWidth: m.selected ? 2.5 : 1))
-            Text("\(number)")
+                .overlay(Rectangle().strokeBorder(Color.white, lineWidth: isFocused ? 2 : 0).padding(3))
+            Button { model.toggle(m.id) } label: {
+                HStack(spacing: 2) {
+                    Image(systemName: m.selected ? "checkmark.square.fill" : "square")
+                    Text("\(number)")
+                }
                 .font(.caption.bold()).padding(.horizontal, 4).padding(.vertical, 1)
                 .background(color).foregroundStyle(.white)
+            }
+            .buttonStyle(.plain)
+            .help(Tx.t("include"))
         }
         .frame(width: r.width, height: r.height)
         .contentShape(Rectangle())
-        .onTapGesture { model.toggle(m.id) }
+        .onTapGesture { model.focus(m.id) }
         .contextMenu { if m.manual { Button(Tx.t("remove")) { model.remove(m.id) } } }
         .offset(x: r.minX, y: r.minY)
     }
@@ -178,16 +221,74 @@ struct PreviewPane: View {
     }
 }
 
-struct StatusBar: View {
+/// The frame chosen on the strip, large: a negative shown positive (a quick conversion, for choosing), turned as its scan
+/// will be saved; with the frame's number, the way to the next one and whether it goes into the scan.
+struct FrameDetail: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
+        VStack(spacing: 8) {
+            if let img = model.detail, let i = model.focusedIndex {
+                let id = model.marquees[i].id, count = model.marquees.count
+                Image(decorative: img, scale: 1)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .help(Tx.t("detail.note"))
+                // two rows that fit the narrowest pane (480 points): wider, they pushed the pane and cut the strip
+                HStack(spacing: 10) {
+                    Button { model.focusStep(-1) } label: { Image(systemName: "chevron.left") }
+                        .keyboardShortcut(.leftArrow, modifiers: [])
+                        .help(Tx.t("prev")).disabled(i == 0)
+                    Text(String(format: Tx.t("frameOf"), i + 1, count)).monospacedDigit().fixedSize()
+                    Button { model.focusStep(1) } label: { Image(systemName: "chevron.right") }
+                        .keyboardShortcut(.rightArrow, modifiers: [])
+                        .help(Tx.t("next")).disabled(i == count - 1)
+                    Spacer(minLength: 8)
+                    Toggle(Tx.t("include"), isOn: Binding(
+                        get: { model.marquees.first(where: { $0.id == id })?.selected ?? false },
+                        set: { model.setSelected(id, $0) }))
+                        .fixedSize()
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Picker("", selection: $model.look) {
+                        ForEach(PositivePreview.Look.allCases, id: \.self) { Text(Tx.t("look." + $0.rawValue)).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    Text(Tx.t("detail.note")).font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                Text(Tx.t("detail.hint"))
+                    .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .padding(10)
+    }
+}
+
+struct StatusBar: View {
+    @ObservedObject var model: AppModel
+    @AppStorage(Tx.languageKey) private var language = Language.en.rawValue
+
+    var body: some View {
         HStack(spacing: 12) {
+            Picker(Tx.t("language"), selection: $language) {
+                ForEach(Language.allCases, id: \.self) { Text($0.name).tag($0.rawValue) }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .fixedSize()
+            .help(Tx.t("language"))
             Circle().fill(dot).frame(width: 9, height: 9)
             Text(model.scannerName.isEmpty ? "—" : model.scannerName).font(.callout.bold())
             Text(model.message).font(.callout).foregroundStyle(.secondary).lineLimit(2)
             if model.phase == .noDriver {
-                Link(Tx.t("getDriver"), destination: URL(string: Scanner.driverPage)!)
+                Link(Tx.t("getDriver"), destination: URL(string: Scanner.driverPage(productID: model.missingDriverFor?.productID))!)
             }
             if model.phase == .noDriver || model.phase == .notConnected || isFailed {
                 Button(Tx.t("retry")) { Task { await model.connect() } }

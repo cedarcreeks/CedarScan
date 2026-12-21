@@ -89,6 +89,23 @@ public struct RGBAImage: Equatable, Sendable {
         return RGBAImage(width: W, height: H, bytes: out)
     }
 
+    /// The pixels inside a rectangle (whole pixels, inside the image).
+    public func cropped(to r: CGRect) -> RGBAImage {
+        let x0 = max(0, Int(r.minX.rounded(.down))), y0 = max(0, Int(r.minY.rounded(.down)))
+        let x1 = min(width, Int(r.maxX.rounded(.up))), y1 = min(height, Int(r.maxY.rounded(.up)))
+        guard x1 > x0, y1 > y0 else { return RGBAImage(width: 0, height: 0, bytes: []) }
+        var out = [UInt8](); out.reserveCapacity((x1 - x0) * (y1 - y0) * 4)
+        for y in y0..<y1 { out.append(contentsOf: bytes[((y * width + x0) * 4)..<((y * width + x1) * 4)]) }
+        return RGBAImage(width: x1 - x0, height: y1 - y0, bytes: out)
+    }
+
+    /// Turned the way a scan with this rotation is saved.
+    public func rotated(_ r: Rotation) -> RGBAImage {
+        var img = self
+        for _ in 0..<((4 - r.quarterTurns) % 4) { img = img.rotatedCCW() }
+        return img
+    }
+
     public var cgImage: CGImage? {
         let data = Data(bytes) as CFData
         guard let p = CGDataProvider(data: data) else { return nil }

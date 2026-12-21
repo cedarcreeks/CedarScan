@@ -1,73 +1,160 @@
-# V100Scan
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/symbol_dark.png">
+    <img src="brand/symbol_light.png" width="140" alt="CedarScan">
+  </picture>
+</p>
 
-**Scan film and prints with the Epson Perfection V100 Photo on a modern Mac, the way Epson Scan did.**
+<h1 align="center">CedarScan</h1>
+<p align="center"><b>Epson Scan for a modern Mac.</b> Scan film and prints with your Epson scanner on a current Mac,
+Apple Silicon or Intel.<br><sub>by CedarLabs · free and open source</sub></p>
 
-Epson's own Epson Scan for the V100 stops at Mac OS X 10.7 (2010). What Epson still ships for current macOS is an
-*Image Capture* driver, and Apple's Image Capture app gives it only basic controls. V100Scan puts the Epson Scan
-workflow back on top of that driver: film types, automatic frame detection, 48-bit scans and Epson's own corrections.
+<p align="center">
+  <a href="https://github.com/cedarcreeks/CedarScan/releases/latest/download/CedarScan.dmg"><b>⬇ Download CedarScan for Mac</b></a>
+  &nbsp;·&nbsp; <a href="#install">How to install</a>
+  &nbsp;·&nbsp; <a href="docs/manual/CedarScan_Manual_EN.pdf">Manual</a>
+  &nbsp;·&nbsp; <a href="#en-español">En español</a>
+</p>
 
-## What it does
+Epson Scan is a 32-bit app and stopped working after macOS 10.14. For many Epson scanners, among them the **Perfection
+V100, V200, V300, V500, V700 and V750** and the **4990, 4870 and 4490**, Epson never made Epson Scan 2: all that's left
+on a current Mac is Epson's *Image Capture* (ICA) driver, and Apple's Image Capture app gives it a handful of controls.
+**CedarScan puts the Epson Scan workflow back on top of Epson's own driver**: film types, automatic frame detection,
+48-bit scans, a sensible resolution ladder and Epson's corrections.
 
-- **Document**: flatbed (prints, documents), positive film (slides), colour negative, B&W negative, or film *not
-  inverted* (the raw density, for your own negative conversion).
-- **Preview and frames**: previews the film holder and finds the frames of a 35 mm strip on its own; click a frame to
-  include or leave it out, drag to add your own area.
-- **Image type**: 48-bit and 24-bit colour, 16-bit and 8-bit greyscale, black & white; up to 4800 ppi (3200 is the
-  V100's optical limit for film).
-- **Epson corrections**, from Epson's driver: unsharp mask, descreening, backlight correction, dust removal and colour
-  restoration.
-- **Files**: TIFF, PNG or JPEG, numbered names (`roll12_0001.tif`…) that never overwrite an earlier scan, turned
-  90° or 180° if you want (film frames come out standing).
-- **Command line**: `v100scan-cli` does the same from scripts (`info`, `preview`, `scan`, `detect`, `stats`).
-- **For other apps**: `V100Kit` (the scanner session, frame detection, Epson's settings) and `V100ScanUI` (the whole
-  scanning window as a SwiftUI view, with a hook that receives each scan's files) are Swift packages.
-- English and Spanish.
+## Scanners
+
+CedarScan works with every scanner **Epson's ICA Scanner Driver** supports: 226 models, 48 of them with a film unit.
+All of them go through the same driver and the same calls; so far it has been tried on the Perfection V100 Photo
+(✅). **Tried yours?** [Open an issue](https://github.com/cedarcreeks/CedarScan/issues) with the model, your Mac and
+what worked, and the list will say so.
+
+<!-- scanners:start -->
+| Film scanners | |
+|---|---|
+| **No Epson Scan 2 on current macOS**, only Epson's Image Capture driver ([Epson](https://www.epson.eu/en_EU/faq/KA-01341)) | **Expression 1600** (ES-2000), **Expression 1640XL** (ES-8500), **Expression 1680** (ES-2200), **Perfection 1200** (GT-7600), **Perfection 1240** (GT-7700), **Perfection 1250** (GT-7200), **Perfection 1260** (GT-7300), **Perfection 1640** (GT-8700), **Perfection 1650** (GT-8200), **Perfection 1660** (GT-8300), **Perfection 1670** (GT-8400), **Perfection 2400** (GT-9300), **Perfection 2450** (GT-9700), **Perfection 2480/2580** (GT-F500/GT-F550), **Perfection 3170** (GT-9400), **Perfection 3200** (GT-9800), **Perfection 3490/3590** (GT-F520/GT-F570), **Perfection 4180** (GT-F600), **Perfection 4490** (GT-X750), **Perfection 4870** (GT-X700), **Perfection 4990** (GT-X800), **Perfection V100** ✅ (GT-S600/GT-F650), **Perfection V200** (GT-F670), **Perfection V30/V300** (GT-S620/GT-F720), **Perfection V350** (GT-F700), **Perfection V500** (GT-X770), **Perfection V700/V750** (GT-X900) |
+| **Epson Scan 2 also available**: CedarScan works the same, as a free alternative | **Expression 10000XL** (ES-10000G), **Expression 11000XL** (ES-G11000), **Perfection V33/V330** (GT-S630/F730), **Perfection V37/V370** (GT-S640/F740), **Perfection V550**, **Perfection V600** (GT-X820), **Perfection V800/V850** (GT-X980) |
+| **Other film models** of the driver (Japanese GT models, Stylus and PM all-in-ones…) | 14 more in [docs/SCANNERS.md](docs/SCANNERS.md) |
+
+✅ tried with CedarScan. Plus **178 flatbed-only models** (Perfection, Expression, Stylus, WorkForce, XP, DS…), also in [docs/SCANNERS.md](docs/SCANNERS.md).
+<!-- scanners:end -->
+
+Every model with its USB id and the driver's top resolution: [docs/SCANNERS.md](docs/SCANNERS.md). Automatic frame
+detection reads 35 mm strips, one or several side by side (the holders of the V500 to V850 take two to four); with
+slides and medium format, drag on the preview to draw each frame.
 
 ## Install
 
-1. **Epson's driver** (free, from Epson): on the
-   [V100 support page](https://epson.com/Support/Scanners/Perfection-Series/Epson-Perfection-V100-Photo/s/SPT_B11B184051),
-   choose your macOS and download **ICA Scanner Driver v5.8.23** (`ESICA_5.8.23.dmg`). Install it. It runs natively on
-   Apple Silicon; no Rosetta needed.
-2. **V100Scan** (needs the Command Line Tools: `xcode-select --install`):
-   ```sh
-   git clone https://github.com/cedarcreeks/V100Scan.git && cd V100Scan
-   bash scripts/package.sh          # builds build/V100Scan.app
-   open build/V100Scan.app
-   ```
-   Built on your own Mac, the app opens without Gatekeeper warnings.
+You need a Mac with macOS 13 Ventura or later (Apple Silicon or Intel) and an Epson scanner connected by USB.
 
-Connect the V100 by USB, put the film holder on the glass, choose the document type, press **Preview**, then **Scan**.
+1. **Epson's scanner driver** (free, once): download
+   [**ESICA_5.8.23.dmg**](https://ftp.epson.com/drivers/ESICA_5.8.23.dmg) from Epson (33 MB, the same *ICA Scanner
+   Driver* for every model), open it and follow its installer. Or find it on your scanner's page at
+   [Epson support](https://epson.com/Support/sl/s). CedarScan cannot include it: Epson's licence does not allow passing
+   it on.
+2. **Download CedarScan**: [**CedarScan.dmg**](https://github.com/cedarcreeks/CedarScan/releases/latest/download/CedarScan.dmg)
+   (every version is on the [Releases](https://github.com/cedarcreeks/CedarScan/releases) page).
+3. **Install it**: open the downloaded *CedarScan.dmg* and drag **CedarScan** onto the **Applications** folder beside
+   it. Then eject *CedarScan* in the Finder sidebar; the .dmg can go to the Bin.
+4. **Open it the first time.** CedarScan is free and open source but not registered with Apple, so the first time macOS
+   stops it (*"CedarScan" Not Opened*):
+   - click **Done**, not *Move to Bin*;
+   - open **System Settings → Privacy & Security**, scroll down to *"CedarScan" was blocked to protect your Mac* and
+     click **Open Anyway**; confirm with **Open Anyway** and your Mac's password.
+   - On macOS 13 and 14 there is a shorter way: in Applications, Control-click (or right-click) CedarScan → **Open** →
+     **Open**.
+
+   After that it opens like any other app.
+5. **Scan**: switch the scanner on, close Image Capture or Preview if they are open (a scanner works with one program
+   at a time) and open CedarScan. The manual ([English](docs/manual/CedarScan_Manual_EN.pdf),
+   [español](docs/manual/CedarScan_Manual_ES.pdf)) walks through it with pictures.
+
+## What it does
+
+- **Document type**: prints and documents, slides, colour negative, B&W negative, or film *not inverted* (the raw
+  scan, for your own conversion in CedarLabs, Negative Lab Pro, darktable…).
+- **Preview and frames**: finds the frames of 35 mm strips, one or several side by side, each whole with a border (from gap to gap, so nothing of
+  the picture is cut; or the nominal 36 × 24 mm); click a frame to see it large and positive below the strip, tick its
+  box to include or leave it out, drag to add an area.
+- **Image type**: 48-bit and 24-bit colour, 16-bit and 8-bit greyscale, black & white.
+- **Resolution**: a short ladder rather than the driver's every value: for film 300, 600, 1200, 2400 and 3200 ppi, each
+  with the megapixels of a 35 mm frame (prints and documents from 150 ppi), then, apart and marked *interpolated*, the
+  steps above the optical resolution, like Epson Scan's (on the V100, 4800 to 12800 ppi).
+- **Epson's corrections**: unsharp mask, descreening, backlight correction, dust removal, colour restoration.
+- **Files**: TIFF, PNG or JPEG, numbered names (`roll12_0001.tif`…) that never overwrite an earlier scan, turned 90° or
+  180° if you want.
+- **English or Spanish**, from the menu in the window (English by default).
+- **Command line**: `cedarscan-cli` (`info`, `preview`, `scan`, `detect`, `stats`) for scripts.
+- **For developers**: `CedarScanKit` (the scanner session, frame detection, Epson's settings) and `CedarScanUI` (the whole
+  window as a SwiftUI view) are Swift packages; [CedarLabs](https://github.com/cedarcreeks) uses them.
 
 ## Tested
 
-On an Epson Perfection V100 Photo, macOS 27.3, Apple Silicon (M5), with a 35 mm colour negative strip:
-`bash scripts/end_to_end.sh` sees the scanner, finds the six frames, scans a frame at 600 ppi and 48 bits turned right,
-checks that an Epson correction reaches the driver and runs the app's self-test (preview, frames, a drawn area, a scan).
-`bash scripts/verify.sh` runs 2,000+ checks with no scanner (frame detection on generated strips, the preview geometry,
-file naming, turning files). Backlight correction, colour restoration and unsharp mask change the scan as expected;
-dust removal showed no difference on the frame tried ([details](docs/DECISIONS.md)). **Not yet tried**: the slide holder,
-Intel Macs, macOS 13–26, other Epson scanners (the driver covers many; the app may work with them).
+Epson Perfection V100 Photo, macOS 27.3, Apple Silicon, 35 mm colour negative: `bash scripts/end_to_end.sh` finds the
+scanner and the six frames, scans a frame at 600 ppi and 48 bits, checks that Epson's corrections reach the driver,
+scans the same square at 3200, 6400 and 12800 ppi and runs the app's self-test. `bash scripts/verify.sh` runs 2,000+
+checks without a scanner, among them frame detection on synthetic strips and on a real one (`fixtures/`); the installer
+runs them again on its Apple Silicon build and, under Rosetta, on its Intel build. Not tried yet: the slide holder,
+macOS 13–26, scanning from an Intel Mac, and other scanners.
 
-Found a problem? Open an issue with your Mac, macOS version and what the scanner did.
+## Build from source
 
-## Notes
+Command Line Tools only (`xcode-select --install`), no Xcode:
 
-V100Scan is not made by or affiliated with Epson. Epson and Perfection are trademarks of Seiko Epson Corporation.
-Epson's driver is not included: each person downloads it from Epson. MIT licence.
+```sh
+git clone https://github.com/cedarcreeks/CedarScan.git && cd CedarScan
+bash scripts/verify.sh           # checks, no scanner needed
+bash scripts/package.sh          # builds build/CedarScan.app
+open build/CedarScan.app
+bash scripts/make_installer.sh   # dist/CedarScan.dmg and .zip, for Apple Silicon and Intel
+```
+
+## Licence
+
+Code under the [MIT licence](LICENSE); the CedarLabs and CedarScan names and symbol, and the example photographs, are
+not ([NOTICE](NOTICE.md)). Not made by or affiliated with Epson; Epson, Epson Scan and Perfection are trademarks of
+Seiko Epson Corporation. Epson's driver is not included: each person downloads it from Epson.
 
 ---
 
 ## En español
 
-**Escanea película y fotos con el Epson Perfection V100 Photo en un Mac actual, como hacía Epson Scan.**
+**Epson Scan para un Mac actual.** Escanea película y fotos con tu escáner Epson en un Mac actual, Apple Silicon o Intel. Epson Scan
+es de 32 bits y dejó de funcionar después de macOS 10.14, y para muchos escáneres Epson (Perfection V100, V200, V300,
+V500, V700/V750, 4990, 4870, 4490…) Epson no hizo Epson Scan 2: en un Mac actual sólo queda su driver de *Captura de
+Imagen*, con controles básicos. CedarScan recupera el flujo de Epson Scan sobre ese mismo driver: tipo de película
+(positivo, negativo color, negativo B/N o sin invertir), detección de fotogramas enteros con su borde y el elegido en
+grande y en positivo, 48 bits, una escalera de resoluciones con sentido (de 300 a 3200 ppp en película, con sus
+megapíxeles, y aparte las interpoladas hasta 12800 como en Epson Scan), las correcciones de Epson y nombres numerados
+que nunca pisan un escaneo anterior.
 
-Epson Scan para el V100 se quedó en Mac OS X 10.7. Para macOS actual Epson sólo ofrece un driver de *Captura de
-Imagen*, que funciona nativo en Apple Silicon pero con controles básicos. V100Scan recupera el flujo de Epson Scan:
-tipo de película (positivo, negativo color, negativo B/N o sin invertir), detección automática de fotogramas, 48 bits,
-las correcciones de Epson (máscara de enfoque, destramado, contraluz, polvo, restauración del color) y nombres
-numerados que nunca pisan un escaneo anterior.
+Sirve para los 226 escáneres del driver ICA de Epson (48 con unidad de película, en la tabla de arriba); de momento se
+ha probado con el Perfection V100 Photo: si la pruebas con otro, abre una incidencia. Código con licencia MIT; el
+nombre, el símbolo y las fotos de ejemplo, no ([NOTICE](NOTICE.md)).
 
-**Instalación**: el driver *ICA Scanner Driver v5.8.23* desde la
-[página del V100 de Epson](https://epson.com/Support/Scanners/Perfection-Series/Epson-Perfection-V100-Photo/s/SPT_B11B184051),
-y después `bash scripts/package.sh` y `open build/V100Scan.app`. La app sale en español si macOS está en español.
+### Instalación
+
+Hace falta un Mac con macOS 13 Ventura o posterior (Apple Silicon o Intel) y un escáner Epson conectado por USB.
+
+1. **El driver de Epson** (gratis, una vez): descarga
+   [**ESICA_5.8.23.dmg**](https://ftp.epson.com/drivers/ESICA_5.8.23.dmg) de Epson (33 MB, el mismo *ICA Scanner
+   Driver* para todos los modelos), ábrelo y sigue su instalador. También está en la página de tu escáner en el
+   [soporte de Epson](https://epson.com/Support/sl/s). CedarScan no puede incluirlo: la licencia de Epson no permite
+   redistribuirlo.
+2. **Descarga CedarScan**: [**CedarScan.dmg**](https://github.com/cedarcreeks/CedarScan/releases/latest/download/CedarScan.dmg)
+   (todas las versiones, en [Releases](https://github.com/cedarcreeks/CedarScan/releases)).
+3. **Instálala**: abre el *CedarScan.dmg* descargado y arrastra **CedarScan** a la carpeta **Aplicaciones** que hay al
+   lado. Después expulsa *CedarScan* en la barra lateral del Finder; el .dmg puede ir a la Papelera.
+4. **Ábrela la primera vez.** CedarScan es gratis y de código abierto, pero no está registrada en Apple, así que la
+   primera vez macOS la para («No se ha abierto "CedarScan"»):
+   - pulsa **OK**, no *Trasladar a la Papelera*;
+   - abre **Ajustes del Sistema → Privacidad y seguridad**, baja hasta *Se ha bloqueado "CedarScan"…* y pulsa **Abrir
+     igualmente**; confirma con **Abrir igualmente** y la contraseña del Mac.
+   - En macOS 13 y 14 hay un camino más corto: en Aplicaciones, clic con Control (o clic derecho) en CedarScan →
+     **Abrir** → **Abrir**.
+
+   A partir de ahí se abre como cualquier otra app.
+5. **Escanea**: enciende el escáner, cierra Captura de Imagen o Vista Previa si están abiertas (un escáner atiende a un
+   programa a la vez) y abre CedarScan. Está en inglés de serie; el idioma se cambia abajo, en la ventana. El manual
+   ([español](docs/manual/CedarScan_Manual_ES.pdf), [English](docs/manual/CedarScan_Manual_EN.pdf)) lo explica con
+   imágenes.

@@ -1,8 +1,8 @@
 import AppKit
 import Foundation
-import V100Kit
+import CedarScanKit
 
-/// `V100Scan --self-test REPORT.json`: drives the app the way a person does, through the same model calls as the
+/// `CedarScan --self-test REPORT.json`: drives the app the way a person does, through the same model calls as the
 /// window's controls, on the real scanner with film in the holder: preview, frames, a hand-drawn area, one frame
 /// scanned at 300 ppi and 48 bits. Writes what it saw to REPORT.json (and window captures next to it) and quits with 0
 /// only if every step did what it should. Restores the settings it changed.
@@ -19,16 +19,25 @@ public enum SelfTest {
             d["pass"] = pass
             steps.append(d)
         }
-        let savedSettings = m.settings, savedFolder = m.folder, savedMargin = m.marginMM, savedHook = m.onScanned
+        let savedSettings = m.settings, savedFolder = m.folder, savedMargin = m.marginMM, savedCrop = m.crop, savedHook = m.onScanned
         defer {
-            m.settings = savedSettings; m.folder = savedFolder; m.marginMM = savedMargin; m.onScanned = savedHook; m.save()
+            m.settings = savedSettings; m.folder = savedFolder; m.marginMM = savedMargin; m.crop = savedCrop; m.onScanned = savedHook; m.save()
         }
 
-        step("connected", m.phase == .ready && m.scanner.isV100, ["scanner": m.scannerName, "phase": "\(m.phase)"])
+        step("connected", m.phase == .ready, ["scanner": m.scannerName, "model": m.scanner.model?.name ?? "", "phase": "\(m.phase)"])
         guard m.phase == .ready else { return finish(report, steps, false) }
 
         await m.setSource(.rawFilm)
+        // the resolution picker offers a short ladder (not the driver's every value), each step one the driver accepts or
+        // CedarScan enlarges to, with the optical resolution among them
+        let offered = m.resolutions, accepted = m.unit?.resolutions ?? []
+        let optical = m.scanner.model?.opticalResolution
+        let doable = offered.allSatisfy { accepted.contains($0) || Upsampling.factor(resolution: $0, supported: accepted, optical: optical) != nil
+                                          || $0 == m.settings.resolution }
+        step("resolutions", !accepted.isEmpty && doable && offered.count <= 12 && (optical.map { offered.contains($0) } ?? true),
+             ["offered": offered, "driver_count": accepted.count])
         m.marginMM = 0
+        m.settings.rotation = .none
         await m.runPreview()
         try? await Task.sleep(nanoseconds: 500_000_000)
         capture(dir.appendingPathComponent("selftest_preview.png"))
@@ -38,6 +47,47 @@ public enum SelfTest {
               "ppi": m.previewPPI, "driver_ppi": m.unit?.previewResolution ?? -1])
         step("frames", found.count >= 1 && found.contains(where: \.selected), ["found": found.count, "selected": found.filter(\.selected).count])
         guard found.count >= 2 else { return finish(report, steps, false) }
+
+        // the first chosen frame is shown large and positive: its brightness runs against the negative's, on the film (the
+        // crop of the first frame reaches into the holder, black in both; the film's densest highlights on the real
+        // strip are 0.075 and up, so film is taken as 0.05 and up, by its own rule and not the code's)
+        let firstChosen = m.marquees.first(where: \.selected)
+        var detailInfo: [String: Any] = ["look": m.look.rawValue]
+        var detailOK = m.focused == firstChosen?.id && m.look == .colourPositive
+        if let d = m.detail.flatMap(RGBAImage.init(cgImage:)), let f = firstChosen, let p = m.previewRGBA {
+            let neg = p.cropped(to: f.rect)
+            detailInfo["size"] = [d.width, d.height]
+            if neg.width == d.width && neg.height == d.height {
+                func lum(_ i: RGBAImage) -> [Float] {
+                    (0..<(i.width * i.height)).map { Float(i.bytes[$0 * 4]) + Float(i.bytes[$0 * 4 + 1]) + Float(i.bytes[$0 * 4 + 2]) }
+                }
+                let ln = lum(neg), ld = lum(d)
+                let film = ln.indices.filter { ln[$0] >= 0.05 * 3 * 255 }
+                let a = film.map { ln[$0] }, b = film.map { ld[$0] }, n = Float(max(a.count, 1))
+                detailInfo["film_fraction"] = (Float(film.count) / Float(neg.width * neg.height) * 1000).rounded() / 1000
+                let ma = a.reduce(0, +) / n, mb = b.reduce(0, +) / n
+                var sab: Float = 0, saa: Float = 0, sbb: Float = 0
+                for k in a.indices { sab += (a[k] - ma) * (b[k] - mb); saa += (a[k] - ma) * (a[k] - ma); sbb += (b[k] - mb) * (b[k] - mb) }
+                let r = sab / max((saa * sbb).squareRoot(), 1e-9)
+                detailInfo["correlation_with_negative"] = (r * 1000).rounded() / 1000
+                // how much of the range it uses, recorded and not judged here: whether a holder band takes the stretch
+                // is judged on the real colour strip in fixtures/, with a threshold measured against the defect
+                detailInfo["film_99_5th_percentile_rgb"] = (0..<3).map { c -> Int in
+                    let v = film.map { Int(d.bytes[$0 * 4 + c]) }.sorted()
+                    return v.isEmpty ? 0 : v[v.count * 995 / 1000]
+                }
+                detailOK = detailOK && r < -0.5
+            } else {
+                detailOK = false
+            }
+        } else {
+            detailOK = false
+        }
+        let before = m.focusedIndex
+        m.focusStep(1)
+        detailOK = detailOK && m.focusedIndex == (before ?? -1) + 1 && m.detail != nil
+        m.focus(firstChosen?.id)
+        step("detail", detailOK, detailInfo)
 
         // choose only the second frame, as clicking would; a hand-drawn area is added and then removed
         m.selectAll(false)

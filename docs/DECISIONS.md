@@ -1,6 +1,6 @@
 # Decisions
 
-Why V100Scan is built the way it is, with what was measured. Newest last.
+Why CedarScan is built the way it is, with what was measured. Newest last.
 
 ## D1 · On top of Epson's ICA driver, not a USB driver of our own (21-dec-2026)
 
@@ -33,7 +33,7 @@ take the resolution from the preview's size and the unit's area (`UnitInfo.previ
 
 Anyone with `xcode-select --install` can build it: SwiftPM, no Xcode project. SwiftUI's `@State` macro needs Xcode's
 macro plugin, so the code uses the same property wrapper under another name (`ViewState`). No XCTest either: the checks
-are an executable (`V100Checks`) that exits non-zero on a failure; `scripts/verify.sh` runs them and was checked
+are an executable (`CedarScanChecks`) that exits non-zero on a failure; `scripts/verify.sh` runs them and was checked
 against four planted bugs (frame detection, geometry, file names, preview resolution), each caught.
 
 ## D5 · Epson's corrections, set from the driver's own values and measured (21-dec-2026)
@@ -68,7 +68,177 @@ bytes.
 ## D7 · The window as a library (21-dec-2026)
 
 CedarLabs (a film darkroom app by the same author) scans through this module. Rather than a second copy of the window,
-the settings, preview and frames live in `V100ScanUI`: `AppModel(sources:folder:defaultsPrefix:)` narrows the document
+the settings, preview and frames live in `CedarScanUI`: `AppModel(sources:folder:defaultsPrefix:)` narrows the document
 types (CedarLabs inverts negatives itself, so it offers only the raw film, slides and the flatbed), sets the default
 folder, keeps its preferences apart, and `onScanned` hands over the files of each scan; its answer becomes the status
 line. The app's self-test checks that hook; with the call removed, it fails.
+
+## D8 · CedarScan, by CedarLabs (21-dec-2026)
+
+The app was V100Scan until 0.3.0. From 0.4.0 it is **CedarScan**, made by CedarLabs and signed with its brand: the
+CedarLabs fish, half scanned, as the icon: ivory on charcoal, solid on one side of a line of light and in scan lines on the
+other, so it is its own app in the Dock and not CedarLabs' icon again (the user asked for an icon of its own); cedar
+(#92552F) as the accent, and *by CedarLabs* in the About panel. The icon and the symbol come from CedarLabs' brand
+generator (`brand/generar.swift --cedarscan`), the one source of that geometry. The README shows the symbol but no
+lettered logo: the brand's typeface is still the system's, which cannot be used for a published logo. The scanner layer
+was `V100Kit`; once CedarScan served every scanner of Epson's driver (D11) it became `CedarScanKit`, and the repository
+`cedarcreeks/CedarScan`. The app's bundle identifier changed with the name
+(`io.github.cedarcreeks.CedarScan`), so settings saved by V100Scan start again from the defaults.
+
+## D9 · The resolution picker offers every resolution the driver accepts (21-dec-2026)
+
+Up to 0.3.0 the picker showed the driver's *preferred* resolutions. Epson's driver reports 19 resolutions for each of the
+V100's units, from 50 to 4800 ppi, and marks **none** as preferred (measured), so the picker showed only the current
+value: 2400 ppi for film, 300 for the flatbed, with no way to choose another, although the README said "up to 4800 ppi".
+A user noticed. Now it offers everything the driver accepts for the unit (`ScanSettings.resolutionChoices`), and marks
+"interpolated" what is above 3200 ppi, the V100's optical resolution in Epson's specifications. A check with the measured
+list failed with the old rule (`[2400]`) and passes with the new one; the app's self-test compares the picker with what
+the real driver reports.
+
+Above the V100's optical resolution, Epson Scan also offered 6400, 9600 and 12800 ppi (Epson's specifications), and
+CedarScan offers them too. When a unit is selected the driver lists 19 resolutions up to 4800; **when scanning it
+lists every resolution from 50 to 9600** (measured on 21-dec), its 3200 ppi sensor and its finer steps. So 6400 and 9600
+go to the driver, which scans them with real detail in the scanning direction (a 6400 scan has five times the power
+above 0.3 cycles per pixel of a ×2 enlargement down the columns, and the same across the rows); only 12800, beyond the
+driver, is CedarScan's: a scan at the base resolution, enlarged with Lanczos (vImage), keeping bit depth, channels and
+colour profile and recording the new ppi (`Upsampling`). The base is the model's optical resolution when known (3200 on
+the V100, ×4), else the driver's highest; only whole factors from ×2 to ×4, so a 1200 ppi scanner gets nothing. 1-bit
+black & white is not enlarged. All of them add pixels, not detail, and the picker says so. `end_to_end.sh` scans the
+same square at 3200, 6400 and 12800 and checks what reached the driver (3200, 6400, 3200), with Epson's own record of
+the last resolution as an outside witness. A first version of this decision said the driver stopped at 4800 and that
+6400 never reached it; both were wrong, and the end-to-end run caught it.
+
+## D10 · English by default, Spanish from the window (21-dec-2026)
+
+Up to 0.3.0 the language followed the Mac's. Now English unless the person picks Spanish in the window's language menu
+(kept in the defaults as `CedarScanLanguage`), whatever the Mac's language: CedarScan is published for anyone with an
+Epson scanner, and English is the common ground; the user asked for it. An app that embeds the window (CedarLabs)
+registers its own default for that key. A check with the old rule failed on a Mac in Spanish.
+
+## D11 · Every scanner of Epson's ICA driver, not only the V100 (21-dec-2026)
+
+CedarScan never needed the V100 in particular: it talks to Epson's ICA driver through ImageCaptureCore, and that driver
+(5.8.23) lists 226 models, 48 of them with a film unit (`ModelInfo.plist`: USB id, name, units). The user asked for
+anyone with a compatible scanner to be able to use it. `scripts/epson_models.py` reads that list from the installed
+driver and writes the app's table (`EpsonModels.swift`), `docs/SCANNERS.md` and the README's list, so the three cannot
+disagree. The app prefers an Epson film scanner when several are connected, names the model it found without its driver,
+links to Epson's support home for any model but the V100 (each model's page offers the same driver), and says nothing
+about the V100 in its messages. Facts about the hardware only; no Epson code. What may differ on other models is the film
+holder (frame detection is made for the V100's single 35 mm strip; on holders with several strips, frames are drawn by
+hand) and which corrections each offers (CedarScan shows the ones the driver reports). Only the V100 is tested: the list
+says so for each model, and a report adds it.
+
+## D12 · Leaving the scanner free when the program is stopped (21-dec-2026)
+
+A self-test cut by its time limit (SIGTERM, which a program without a handler dies of at once) left Epson's driver
+scanning for nobody; stopping the driver did not help, and the scanner refused every program (ImageCaptureCore
+`-21345`) until it was switched off and on. Earlier the same day the user opened the app while a test held the scanner
+and it found nothing. Now the app and the command line, on SIGTERM or SIGINT, cancel the scan and close the session
+before exiting (`Scanner.closeOnTermination`); quitting the app does the same. `end_to_end.sh` gives every step a time
+limit that ends with SIGTERM first. And `-21345` says what it usually is: another program has the scanner; close it, or
+switch the scanner off and on.
+
+The previews themselves were the second half. A preview ran at the driver's `overviewResolution`, and Epson's driver
+offers its last resolution there (its preferences, `defXYResolutionKey`): after a 6400 ppi scan (D9), a preview of the
+whole film area at 6400 ppi went on for more than four minutes, twice, and the scanner had to be switched off and on each
+time. Now a preview is always at 300 ppi, or the closest below that the driver offers (`Scanner.previewResolution`), and
+`end_to_end.sh` fails if a preview comes back above 700 ppi.
+
+## D13 · Frames whole, with their border, by default (21-dec)
+
+Detection placed the nominal 36 × 24 mm where it fitted best, and scanned exactly that. On a real strip in the V100's
+holder (`fixtures/v100_strip_preview_300ppi.png`), frame 2's picture is 36.4 × 24.6 mm (rows 575–1005, columns 59–349
+of the preview: the gaps on either side, the holder's edge, the clear rebate), and the nominal frame cut 1.4 mm off one
+end and 1.6 mm off one side. Cameras expose 36–37.5 mm, and detection can be a millimetre out; a crop is the person's
+choice, and pixels cut at scan time cannot be had back. So frames are now **whole, with a border** by default
+(`FrameCrop.bordered`): along the strip, from the middle of the gap before to the middle of the gap after, plus 1 mm;
+across, the film the holder shows, at most 3 mm beyond the frame. A frame may take a millimetre or two of its
+neighbour; that is cropped afterwards. `36 × 24 mm` (`.tight`, with its margin) stays as an option, and the choice is
+remembered.
+
+Checked on 60 synthetic films closer to real ones (frames 36–37.5 mm and 24–24.8 mm, one camera's spacing per strip,
+the holder covering 0–3 mm of each side, the picture off-centre): every picture whole, never more than 2.5 mm of a
+neighbour, nothing of the holder. Red before the change (no picture whole); five mutants (no border, no extra
+millimetre, no film edge, a 1 mm reach, the whole gap) each fail it, a null mutant does not. On the real strip, the
+bordered frame holds frame 2's whole picture and the nominal one does not.
+
+Refining each frame's ends on the gaps themselves would take less of the neighbours, but a gap cannot be told from a
+dark edge of the picture (both are unexposed film), and on this strip four of the "gaps" a detail threshold finds are
+flat areas of a picture: not done.
+
+## D14 · A stopped scan keeps the scanner busy for a few minutes (21-dec)
+
+Measured on the V100: a 3200 ppi scan stopped with SIGTERM after 10 s (CedarScan cancels and closes the session, and
+exits in 2 s). The next program to open the scanner got `Code=4294967249` (-47, busy) for about 2 minutes, then it
+opened normally, about 3 minutes after the stop, with no need to switch the scanner off: Epson's driver goes on to the
+end of its pass. CedarScan now says so (`ScanError.finishingScan`): "busy, most likely finishing a scan that was
+stopped; try again in a few minutes", apart from -21345 (another program holds it).
+
+## D15 · Several strips side by side, and a holder of either polarity (21-dec)
+
+The holders of the V500–V850 carry two to four 35 mm strips across the glass; the V100's carries one. When the preview
+is wider than 1.6 × (a frame's width + 11 mm), `FrameDetection.strips` looks for strips across it: the holder's level
+is read on its flat outer edge (standard deviation under 0.03 over 0.6 mm), and a strip is a run of columns that departs
+from it, at least 0.6 frame widths wide, with bars under 1.5 mm joined. Each strip is then searched as the V100's is.
+Reading the holder's level instead of "dark" makes it work whether the preview shows the holder dark or light.
+
+Checked on 40 synthetic holders (2–4 slots 25.5–31 mm wide, bars 3–8 mm, sometimes an empty slot, one in four
+inverted) and 60 single strips: every picture in exactly one frame, nothing in an empty slot, strips in order.
+Mutants: no splitting, 2 failures; no holder level, 1; a fixed polarity, 3. Two pieces survived every check (excluding
+the strip's outer columns, a 1.5 mm pad around each strip) and were removed. Not yet tried on a real multi-strip holder:
+nobody has sent a preview of one. Slides and medium format are not detected: drag on the preview.
+
+## D16 · The chosen frame, large and positive (21-dec)
+
+The user, 21-dec: the strip as it is, negative, and the chosen frame larger and positive, to decide which to scan.
+Clicking a frame on the strip shows it below; its box puts it in or out of the scan. The positive comes from the preview
+already taken, not from a second preview in the driver's colour-negative mode (45 s more, and the frames and the scans
+use the preview of the chosen mode): per channel, the density over the film base (the brightest 3 % of the film,
+leaving out the holder, under 0.08, and open light, 0.96 or more in every channel), stretched between its 0.5th and
+99.5th percentiles in the frame. B&W negatives on the luminance; slides and prints as scanned. It is a look for
+choosing, and the window says so: the stretch is per frame, so the balance may differ from frame to frame.
+
+Checked on 20 synthetic negatives (each channel correlates 0.98 or more with the scene; a grey scene stays grey, 12/255
+at the 99th percentile) and on the film base of a synthetic strip with holder and open light. The synthetic density was
+first twice the real one (k = 1.6; frame 2 of the user's strip reaches 0.52–0.75 at the 99th percentile, raw and in
+Epson's colour-negative mode) and left the blue channel 2–3 levels of 8 bits; it is 0.8 now. A first version left out
+dark pixels as holder and failed (correlation 0.91): a negative's densest highlights are as dark as a holder, and the
+bordered frame holds film only. On the real strip, frames 2 and 4 from the raw preview and frame 2 from Epson's
+colour-negative preview come out as the scene; the app's self-test checks on the real film that the large frame runs
+against the negative (correlation under −0.5; −0.97 on frame 1).
+
+The first window capture showed frame 1 dark under a band of bright noise: its crop, with the border, reaches past the
+end of the strip into the holder (15 rows at 0.007–0.018, flat), and as density the holder is the densest thing in it,
+so it took the top of the stretch. Lines at the edges of a crop that are dark (under 0.05) and flat (deviation under
+0.02) are now left out of the stretch and shown black. On the real colour strip (fixtures/), frame 1's channels reach
+209–227 at the 99th percentile, against 49–75 with the holder in (a mutant without the trimming), and the holder rows
+0 against 163; the check's thresholds (140 and 40) sit in that gap, and a synthetic check does the same on ten crops.
+Three thresholds for the self-test's own range check were tried first, each chosen without measuring the defect, and
+none held; it now records the range and leaves the judging to the fixture.
+
+## D18 · An installer anyone can use (21-dec)
+
+The user, 21-dec: anyone who does not know much should be able to download an installer from GitHub, with the
+installation explained in the README. `scripts/make_installer.sh` builds `CedarScan.dmg` (the app and a link to
+Applications: open it, drag, done) and `CedarScan.zip`, with one executable for Apple Silicon and Intel: many who still
+have a V100 have an Intel Mac, and Epson's driver is universal. Before packing it runs the checks of each slice (the
+Intel one under Rosetta), and after, it opens the disk image and compares the app inside with the one built. The names
+carry no version, so the README's link to the latest release keeps working. The app taken out of the disk image passed
+the self-test on the V100 both natively and with its Intel slice under Rosetta.
+
+It is signed ad hoc, not with an Apple Developer ID, so Gatekeeper rejects it (`spctl`: rejected) and macOS stops it the
+first time; the README and the manual explain how to open it anyway (Privacy & Security → Open Anyway). Signing and
+notarizing would take an Apple developer account (99 $ a year), which is the user's to decide.
+
+
+## D17 · A resolution ladder, not every value (21-dec)
+
+The V100's driver reports 19 resolutions for a unit (50, 72, 96, 150, 200, 240, 266, 300, 350, 360, 400, 600, 720,
+800, 1200, 1600, 2400, 3200, 4800) and every value from 50 to 9600 while scanning; after a preview the picker stepped
+50, 51, 52… (the user, 21-dec: «no quiero que el selector de resoluciones sea tan continuo, quiero que tenga sentido»).
+The picker now offers a ladder: for film 300, 600, 1200, 2400, 3200 ppi, each step about double the pixels of the one
+before, with the megapixels of a 35 mm frame; for prints and documents from 150 ppi; then, below a divider and marked
+interpolated, the steps above the optical resolution (4800, 6400, 9600, 12800). Only steps the driver accepts or
+CedarScan enlarges to are offered; a driver with none of them keeps its own list; a saved value off the ladder stays
+visible. The check that asked for the driver's whole list (the fix of 0.3 for a picker that showed only the current
+value) was replaced by one that asks for the ladder, also with the every-value list.

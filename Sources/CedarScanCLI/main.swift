@@ -1,25 +1,25 @@
-// v100scan-cli: the scanner from the command line, for scripts and for checking the app's pieces on the real V100.
-//   v100scan-cli info
-//   v100scan-cli preview --source color-negative --out preview.png       (prints the frames it finds, in JSON)
-//   v100scan-cli detect preview.png [--ppi 300]
-//   v100scan-cli stats FILE                       (size, bits, mean of each channel in the Mac's RGB, 0–1: to compare scans)
-//   v100scan-cli scan --source color-negative --resolution 2400 --type color48 --out ~/Scans [--frames auto|all|1,3]
+// cedarscan-cli: the scanner from the command line, for scripts and for checking the app's pieces on a real scanner.
+//   cedarscan-cli info
+//   cedarscan-cli preview --source color-negative --out preview.png       (prints the frames it finds, in JSON)
+//   cedarscan-cli detect preview.png [--ppi 300]
+//   cedarscan-cli stats FILE                       (size, bits, mean of each channel in the Mac's RGB, 0–1: to compare scans)
+//   cedarscan-cli scan --source color-negative --resolution 2400 --type color48 --out ~/Scans [--frames auto|all|1,3]
 //                 [--format tiff|jpeg|png] [--prefix roll12_] [--start 1] [--unsharp 0-3] [--dust 0-3]
 //                 [--backlight 0-3] [--descreen 0-4] [--color-restoration] [--rotate none|left|right|upsideDown]
-//                 [--margin-mm 0] [--area x,y,w,h (cm)]
+//                 [--crop bordered|tight] [--margin-mm 0] [--area x,y,w,h (cm)]
 import AppKit
 import Foundation
-import V100Kit
+import CedarScanKit
 
 let sources: [String: Source] = [
     "flatbed": .flatbed, "positive": .positiveFilm, "color-negative": .colorNegative, "bw-negative": .bwNegative,
     "raw-film": .rawFilm,
 ]
 let usage = """
-    usage: v100scan-cli info | preview --source S --out FILE.png | detect FILE.png [--ppi N] | stats FILE |
+    usage: cedarscan-cli info | preview --source S --out FILE.png | detect FILE.png [--ppi N] | stats FILE |
            scan --source S --out DIR [--resolution N] [--type color48|color24|gray16|gray8|blackAndWhite] [--frames auto|all|1,2]
                 [--format tiff|jpeg|png] [--prefix P] [--start N] [--unsharp N] [--dust N] [--backlight N] [--descreen N]
-                [--color-restoration] [--rotate none|left|right|upsideDown] [--margin-mm X] [--area x,y,w,h]
+                [--color-restoration] [--rotate none|left|right|upsideDown] [--crop bordered|tight] [--margin-mm X] [--area x,y,w,h]
     sources: \(sources.keys.sorted().joined(separator: ", "))
     """
 
@@ -59,9 +59,9 @@ func savePNG(_ img: CGImage, _ url: URL) throws {
     guard CGImageDestinationFinalize(d) else { throw ScanError.invalid("cannot write \(url.path)") }
 }
 
-func frames(_ img: CGImage, ppi: Double, marginMM: Double) -> [DetectedFrame] {
+func frames(_ img: CGImage, ppi: Double, marginMM: Double, crop: FrameCrop) -> [DetectedFrame] {
     guard let g = GrayImage(cgImage: img) else { return [] }
-    return FrameDetection.detect(g, pixelsPerMM: ppi / 25.4, marginMM: marginMM)
+    return FrameDetection.detect(g, pixelsPerMM: ppi / 25.4, marginMM: marginMM, crop: crop)
 }
 
 func framesJSON(_ f: [DetectedFrame], ppi: Double) -> [[String: Any]] {
@@ -88,12 +88,34 @@ func channelMeans(_ img: CGImage) -> [Double] {
 func run() async throws {
     guard let cmd = args.first else { fail(usage) }
     let margin = value("--margin-mm").flatMap(Double.init) ?? 0
+    // the whole frame with a border by default: nothing of the picture is cut (tight: the nominal 36 × 24 mm)
+    guard let crop = FrameCrop(rawValue: value("--crop") ?? "bordered") else { fail("--crop is bordered or tight") }
     switch cmd {
     case "detect":
         guard args.count > 1, let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: args[1]) as CFURL, nil),
               let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { fail("cannot read the image") }
         let ppi = value("--ppi").flatMap(Double.init) ?? 300
-        print(json(["frames": framesJSON(frames(img, ppi: ppi, marginMM: margin), ppi: ppi)]))
+        print(json(["frames": framesJSON(frames(img, ppi: ppi, marginMM: margin, crop: crop), ppi: ppi)]))
+        return
+    case "positive":
+        // a frame of a saved preview, large and positive, as the window shows it
+        guard args.count > 1, let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: args[1]) as CFURL, nil),
+              let img = CGImageSourceCreateImageAtIndex(src, 0, nil), let rgba = RGBAImage(cgImage: img),
+              let out = value("--out") else { fail("usage: positive PREVIEW.png --frame N --out FILE.png [--ppi N] [--look L] [--rotate R]") }
+        let ppi = value("--ppi").flatMap(Double.init) ?? 300
+        let n = value("--frame").flatMap(Int.init) ?? 1
+        let f = frames(img, ppi: ppi, marginMM: margin, crop: crop)
+        guard n >= 1, n <= f.count else { fail("frame \(n) of \(f.count)") }
+        guard let look = PositivePreview.Look(rawValue: value("--look") ?? "colourPositive") else {
+            fail("--look is \(PositivePreview.Look.allCases.map(\.rawValue).joined(separator: ", "))")
+        }
+        let rot = Rotation(rawValue: value("--rotate") ?? "none") ?? .none
+        let base = PositivePreview.filmBase(rgba)
+        let v = PositivePreview.frame(rgba, rect: f[n - 1].rect, base: base, look: look, rotation: rot)
+        guard let cg = v.cgImage else { fail("cannot make the image") }
+        try savePNG(cg, URL(fileURLWithPath: out))
+        print(json(["frame": n, "size_px": [v.width, v.height],
+                    "film_base": base.map { [$0.x, $0.y, $0.z].map { ($0 * 1000).rounded() / 1000 } } ?? []]))
         return
     case "stats":
         guard args.count > 1, let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: args[1]) as CFURL, nil),
@@ -105,6 +127,7 @@ func run() async throws {
     default: fail(usage)
     }
     let scanner = Scanner()
+    scanner.closeOnTermination()
     try await scanner.find()
     try await scanner.open()
     defer { scanner.close() }
@@ -116,7 +139,8 @@ func run() async throws {
             units.append(["unit": u.unit, "area_cm": [u.areaCM.width, u.areaCM.height], "preview_ppi": u.previewResolution,
                           "resolutions": u.preferredResolutions, "bit_depths": u.bitDepths, "vendor_features": u.vendorFeatures])
         }
-        print(json(["scanner": scanner.name, "is_v100": scanner.isV100, "units": units]))
+        print(json(["scanner": scanner.name, "is_v100": scanner.isV100, "model": scanner.model?.name ?? "",
+                    "usb_product_id": scanner.device.map { String(format: "%04x", $0.usbProductID) } ?? "", "units": units]))
     case "preview":
         let st = settings()
         guard let out = value("--out") else { fail("--out FILE.png is required") }
@@ -124,14 +148,14 @@ func run() async throws {
         let img = try await scanner.preview(st)
         try savePNG(img, URL(fileURLWithPath: out))
         let ppi = u.previewPPI(imageSize: CGSize(width: img.width, height: img.height))
-        let f = st.source.isFilm ? frames(img, ppi: ppi, marginMM: margin) : []
+        let f = st.source.isFilm ? frames(img, ppi: ppi, marginMM: margin, crop: crop) : []
         print(json(["preview": out, "size_px": [img.width, img.height], "ppi": ppi, "driver_ppi": u.previewResolution,
                     "frames": framesJSON(f, ppi: ppi)]))
     case "scan":
         let st = settings()
         guard let out = value("--out") else { fail("--out DIR is required") }
         let u = try await scanner.select(st.source)
-        if let p = st.problem(supportedResolutions: u.resolutions) { throw ScanError.invalid(p) }
+        if let p = st.problem(supportedResolutions: u.resolutions, optical: scanner.model?.opticalResolution) { throw ScanError.invalid(p) }
         var areas: [CGRect] = []
         if let a = value("--area") {
             let v = a.split(separator: ",").compactMap { Double($0) }
@@ -140,7 +164,7 @@ func run() async throws {
         } else if st.source.isFilm {
             let img = try await scanner.preview(st)
             let ppi = u.previewPPI(imageSize: CGSize(width: img.width, height: img.height))
-            let f = frames(img, ppi: ppi, marginMM: margin)
+            let f = frames(img, ppi: ppi, marginMM: margin, crop: crop)
             let which = value("--frames") ?? "auto"
             let chosen: [DetectedFrame]
             switch which {
@@ -159,13 +183,13 @@ func run() async throws {
         let files = try await scanner.scan(areas: areas, settings: st, into: URL(fileURLWithPath: out)) { i, n in
             if i < n { FileHandle.standardError.write("scanning \(i + 1) of \(n)…\n".data(using: .utf8)!) }
         }
-        print(json(["seconds": Int(Date().timeIntervalSince(t0)),
-                    "files": files.map { ["path": $0.url.path, "cm": rect($0.areaCM)] }]))
+        print(json(["seconds": Int(Date().timeIntervalSince(t0)), "driver_resolutions": scanner.lastSupportedResolutions,
+                    "files": files.map { ["path": $0.url.path, "cm": rect($0.areaCM), "driver_ppi": $0.driverPPI] }]))
     default: break
     }
 }
 
 Task { @MainActor in
-    do { try await run(); exit(0) } catch { fail("v100scan-cli: \(error)") }
+    do { try await run(); exit(0) } catch { fail("cedarscan-cli: \(error)") }
 }
 RunLoop.main.run()

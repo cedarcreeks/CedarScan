@@ -1,7 +1,7 @@
 import AppKit
 import Combine
 import Foundation
-import V100Kit
+import CedarScanKit
 
 /// An area to scan, in preview pixels: a frame the app found, or one drawn by hand.
 public struct Marquee: Identifiable, Equatable {
@@ -19,7 +19,9 @@ public final class AppModel: ObservableObject {
 
     @Published public internal(set) var phase: Phase = .searching
     @Published public internal(set) var scannerName = ""
-    @Published public var settings: ScanSettings
+    @Published public var settings: ScanSettings {
+        didSet { if oldValue.rotation != settings.rotation { refreshDetail() } }
+    }
     @Published public internal(set) var unit: UnitInfo?
     @Published var shown: CGImage?
     @Published var geometryRotated = false
@@ -30,6 +32,14 @@ public final class AppModel: ObservableObject {
     @Published public var folder: URL
     @Published public internal(set) var lastFiles: [URL] = []
     @Published public var marginMM = 0.0
+    /// How much of the film each detected frame takes: by default the whole frame with a border, so nothing is cut.
+    @Published public var crop: FrameCrop = .bordered
+    /// The frame shown large next to the strip, and how (a negative positive, by default).
+    @Published public internal(set) var focused: UUID?
+    @Published public var look: PositivePreview.Look = .colourPositive { didSet { refreshDetail() } }
+    @Published public internal(set) var detail: CGImage?
+    private(set) var previewRGBA: RGBAImage?
+    private var filmBase: SIMD3<Float>?
     /// The preview's real resolution (see `UnitInfo.previewPPI`).
     @Published public internal(set) var previewPPI = 300.0
 
@@ -59,24 +69,35 @@ public final class AppModel: ObservableObject {
         }
         let pictures = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first!
         folder = d.string(forKey: defaultsPrefix + "folder").map { URL(fileURLWithPath: $0) }
-            ?? defaultFolder ?? pictures.appendingPathComponent("V100Scan")
+            ?? defaultFolder ?? pictures.appendingPathComponent("CedarScan")
+        crop = d.string(forKey: defaultsPrefix + "frameCrop").flatMap(FrameCrop.init(rawValue:)) ?? .bordered
+        look = PositivePreview.Look.default(for: settings.source)
     }
 
     public func save() {
         let d = UserDefaults.standard
         d.set(try? JSONEncoder().encode(settings), forKey: defaultsPrefix + "settings")
         d.set(folder.path, forKey: defaultsPrefix + "folder")
+        d.set(crop.rawValue, forKey: defaultsPrefix + "frameCrop")
     }
 
     public var problem: String? {
         if !settings.format.supports(settings.imageType) { return Tx.t("jpeg16") }
-        return settings.problem(supportedResolutions: unit?.resolutions ?? [])
+        return settings.problem(supportedResolutions: unit?.resolutions ?? [], optical: scanner.model?.opticalResolution)
     }
 
     var resolutions: [Int] {
-        let r = unit?.preferredResolutions ?? [300, 600, 1200, 2400, 3200]
-        return r.isEmpty ? [settings.resolution] : r
+        ScanSettings.resolutionChoices(supported: unit?.resolutions ?? [], preferred: unit?.preferredResolutions ?? [],
+                                       current: settings.resolution, optical: scanner.model?.opticalResolution,
+                                       film: settings.source.isFilm)
     }
+
+    func isInterpolated(_ r: Int) -> Bool {
+        ScanSettings.isInterpolated(r, supported: unit?.resolutions ?? [], optical: scanner.model?.opticalResolution)
+    }
+
+    /// The scanner found on USB without its driver, for the link to the driver.
+    @Published public internal(set) var missingDriverFor: EpsonModel?
 
     public var selectedCount: Int { marquees.filter(\.selected).count }
 
@@ -92,9 +113,16 @@ public final class AppModel: ObservableObject {
             unit = try await scanner.select(settings.source)
             phase = .ready
             message = Tx.t("ready")
-        } catch ScanError.driverMissing {
+        } catch ScanError.driverMissing(let m) {
+            missingDriverFor = m
             phase = .noDriver
             message = Tx.t("noDriver")
+        } catch ScanError.session(let s) where s.contains("-21345") {
+            phase = .failed(Tx.t("busy"))
+            message = Tx.t("busy")
+        } catch ScanError.session(let s) where ScanError.finishingScan(s) {
+            phase = .failed(Tx.t("busyScan"))
+            message = Tx.t("busyScan")
         } catch ScanError.notConnected {
             phase = .notConnected
             message = Tx.t("notConnected")
@@ -110,6 +138,7 @@ public final class AppModel: ObservableObject {
         settings.source = s
         if !s.imageTypes.contains(settings.imageType) { settings.imageType = s.defaultImageType }
         if old.source.isFilm != s.isFilm { settings.resolution = s.defaultResolution }
+        if old.source != s { look = PositivePreview.Look.default(for: s) }
         guard phase == .ready || phase == .busy else { return }
         do {
             unit = try await scanner.select(s)
@@ -124,6 +153,7 @@ public final class AppModel: ObservableObject {
 
     func clearPreview() {
         previewImage = nil; shown = nil; marquees = []; previewUnit = nil; previewSize = .zero
+        previewRGBA = nil; filmBase = nil; focused = nil; detail = nil
     }
 
     public func runPreview() async {
@@ -150,6 +180,10 @@ public final class AppModel: ObservableObject {
     func setPreview(_ img: CGImage, unit u: UInt) {
         previewImage = img
         previewUnit = u
+        previewRGBA = RGBAImage(cgImage: img)
+        filmBase = previewRGBA.flatMap(PositivePreview.filmBase)
+        focused = nil
+        detail = nil
         previewSize = CGSize(width: img.width, height: img.height)
         previewPPI = unit?.previewPPI(imageSize: previewSize) ?? 300
         geometryRotated = PreviewGeometry.shouldRotate(previewSize)
@@ -159,8 +193,34 @@ public final class AppModel: ObservableObject {
 
     public func detectFrames() {
         guard let img = previewImage, let g = GrayImage(cgImage: img) else { return }
-        let found = FrameDetection.detect(g, pixelsPerMM: previewPPI / 25.4, marginMM: marginMM)
+        let found = FrameDetection.detect(g, pixelsPerMM: previewPPI / 25.4, marginMM: marginMM, crop: crop)
         marquees = marquees.filter(\.manual) + found.map { Marquee(rect: $0.rect, selected: $0.hasContent, manual: false) }
+        focus((marquees.first(where: \.selected) ?? marquees.first)?.id)
+    }
+
+    // MARK: - The frame shown large
+
+    /// Shows a frame large next to the strip (nil: none).
+    public func focus(_ id: UUID?) {
+        focused = id.flatMap { i in marquees.contains(where: { $0.id == i }) ? i : nil }
+        refreshDetail()
+    }
+
+    /// The next (or previous) frame on the strip, in order.
+    public func focusStep(_ d: Int) {
+        if let i = FrameFocus.step(from: focusedIndex, count: marquees.count, by: d) { focus(marquees[i].id) }
+    }
+
+    public var focusedIndex: Int? { focused.flatMap { f in marquees.firstIndex(where: { $0.id == f }) } }
+
+    /// Redraws the large frame (after a change of frame, look or rotation).
+    public func refreshDetail() {
+        guard let f = focused, let m = marquees.first(where: { $0.id == f }), let p = previewRGBA else { detail = nil; return }
+        detail = PositivePreview.frame(p, rect: m.rect, base: filmBase, look: look, rotation: settings.rotation).cgImage
+    }
+
+    public func setSelected(_ id: UUID, _ on: Bool) {
+        if let i = marquees.firstIndex(where: { $0.id == id }) { marquees[i].selected = on }
     }
 
     public func runScan() async {
@@ -200,7 +260,10 @@ public final class AppModel: ObservableObject {
         if let i = marquees.firstIndex(where: { $0.id == id }) { marquees[i].selected.toggle() }
     }
 
-    public func remove(_ id: UUID) { marquees.removeAll { $0.id == id } }
+    public func remove(_ id: UUID) {
+        marquees.removeAll { $0.id == id }
+        if focused == id { focus(marquees.first?.id) }
+    }
 
     public func addManual(_ r: CGRect) {
         let bounds = CGRect(origin: .zero, size: previewSize)

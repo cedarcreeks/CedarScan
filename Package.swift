@@ -1,26 +1,27 @@
 // swift-tools-version: 6.0
-// V100Scan: an unofficial Epson Scan–style app for the Epson Perfection V100 Photo on macOS.
+// CedarScan, by CedarLabs: an Epson Scan–style app for the Epson Perfection V100 Photo on macOS.
 // It drives the scanner through Apple's ImageCaptureCore and Epson's own ICA driver (installed separately from Epson).
 // Builds with the Command Line Tools alone (no Xcode): `swift build`, `bash scripts/verify.sh`, `bash scripts/package.sh`.
 import PackageDescription
 
 let package = Package(
-    name: "V100Scan",
+    name: "CedarScan",
     platforms: [.macOS(.v13)],
     products: [
-        .library(name: "V100Kit", targets: ["V100Kit"]),
+        // the scanner session, frame detection and Epson's settings for the V100
+        .library(name: "CedarScanKit", targets: ["CedarScanKit"]),
         // the scanning window (settings, preview, frames) as a view another app can host, e.g. CedarLabs
-        .library(name: "V100ScanUI", targets: ["V100ScanUI"]),
-        .executable(name: "V100Scan", targets: ["V100Scan"]),
-        .executable(name: "v100scan-cli", targets: ["V100ScanCLI"]),
+        .library(name: "CedarScanUI", targets: ["CedarScanUI"]),
+        .executable(name: "CedarScan", targets: ["CedarScan"]),
+        // macOS disks ignore case: a binary or folder called "cedarscan" would be the app's "CedarScan"
+        .executable(name: "cedarscan-cli", targets: ["CedarScanCLI"]),
     ],
     targets: [
-        .target(name: "V100Kit"),
-        .target(name: "V100ScanUI", dependencies: ["V100Kit"]),
-        .executableTarget(name: "V100Scan", dependencies: ["V100Kit", "V100ScanUI"]),
-        // macOS disks ignore case: a folder Sources/v100scan would be Sources/V100Scan (the app's)
-        .executableTarget(name: "V100ScanCLI", dependencies: ["V100Kit"]),
-        .executableTarget(name: "V100Checks", dependencies: ["V100Kit"]),
+        .target(name: "CedarScanKit"),
+        .target(name: "CedarScanUI", dependencies: ["CedarScanKit"]),
+        .executableTarget(name: "CedarScan", dependencies: ["CedarScanKit", "CedarScanUI"]),
+        .executableTarget(name: "CedarScanCLI", dependencies: ["CedarScanKit"]),
+        .executableTarget(name: "CedarScanChecks", dependencies: ["CedarScanKit", "CedarScanUI"]),
     ],
     swiftLanguageModes: [.v5]
 )
