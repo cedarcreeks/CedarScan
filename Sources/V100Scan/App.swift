@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import V100Kit
+import V100ScanUI
 
 @main
 struct V100ScanApp: App {
@@ -8,7 +9,7 @@ struct V100ScanApp: App {
 
     var body: some Scene {
         WindowGroup("V100Scan") {
-            ContentView(model: delegate.model)
+            ScanView(model: delegate.model)
                 .task { await delegate.start() }
         }
         .commands { CommandGroup(replacing: .newItem) {} }

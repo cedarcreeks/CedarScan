@@ -64,3 +64,11 @@ it is a setting (none, 90° left, 90° right, 180°) applied to each file after 
 keeping the format, bit depth, colour profile and resolution (swapped with the sides). Writing only the orientation tag
 would be lighter but some editors ignore it; the tag is the fallback for 1-bit black & white, whose pixels are not whole
 bytes.
+
+## D7 · The window as a library (21-dec-2026)
+
+CedarLabs (a film darkroom app by the same author) scans through this module. Rather than a second copy of the window,
+the settings, preview and frames live in `V100ScanUI`: `AppModel(sources:folder:defaultsPrefix:)` narrows the document
+types (CedarLabs inverts negatives itself, so it offers only the raw film, slides and the flatbed), sets the default
+folder, keeps its preferences apart, and `onScanned` hands over the files of each scan; its answer becomes the status
+line. The app's self-test checks that hook; with the call removed, it fails.

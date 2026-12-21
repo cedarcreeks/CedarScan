@@ -4,57 +4,71 @@ import Foundation
 import V100Kit
 
 /// An area to scan, in preview pixels: a frame the app found, or one drawn by hand.
-struct Marquee: Identifiable, Equatable {
-    let id = UUID()
-    var rect: CGRect
-    var selected: Bool
-    var manual: Bool
+public struct Marquee: Identifiable, Equatable {
+    public let id = UUID()
+    public var rect: CGRect
+    public var selected: Bool
+    public var manual: Bool
 }
 
-/// The app's state: the scanner, the settings, the preview and the areas on it. Everything runs on the main actor.
+/// The window's state: the scanner, the settings, the preview and the areas on it. Everything runs on the main actor.
+/// An app hosting `ScanView` makes one, may narrow the sources and set the folder, and gets the files through `onScanned`.
 @MainActor
-final class AppModel: ObservableObject {
-    enum Phase: Equatable { case searching, noDriver, notConnected, ready, busy, failed(String) }
+public final class AppModel: ObservableObject {
+    public enum Phase: Equatable { case searching, noDriver, notConnected, ready, busy, failed(String) }
 
-    @Published var phase: Phase = .searching
-    @Published var scannerName = ""
-    @Published var settings: ScanSettings
-    @Published var unit: UnitInfo?
+    @Published public internal(set) var phase: Phase = .searching
+    @Published public internal(set) var scannerName = ""
+    @Published public var settings: ScanSettings
+    @Published public internal(set) var unit: UnitInfo?
     @Published var shown: CGImage?
     @Published var geometryRotated = false
-    @Published var previewSize = CGSize.zero
-    @Published var marquees: [Marquee] = []
-    @Published var message = ""
-    @Published var progress: Double?
-    @Published var folder: URL
-    @Published var lastFiles: [URL] = []
-    @Published var marginMM = 0.0
+    @Published public internal(set) var previewSize = CGSize.zero
+    @Published public internal(set) var marquees: [Marquee] = []
+    @Published public internal(set) var message = ""
+    @Published public internal(set) var progress: Double?
+    @Published public var folder: URL
+    @Published public internal(set) var lastFiles: [URL] = []
+    @Published public var marginMM = 0.0
     /// The preview's real resolution (see `UnitInfo.previewPPI`).
-    @Published var previewPPI = 300.0
+    @Published public internal(set) var previewPPI = 300.0
 
-    let scanner = Scanner()
+    public let scanner = Scanner()
+    /// The document types offered, in this order.
+    public let sources: [Source]
+    /// Called with the files of each finished scan, before the status line says it is done. A non-nil answer replaces the
+    /// status message (say, where the host put them); a thrown error is shown instead.
+    public var onScanned: (([ScannedFile], ScanSettings) async throws -> String?)?
+    private let defaultsPrefix: String
     private var previewImage: CGImage?
     private var previewUnit: UInt?
     private var cancelled = false
 
-    init() {
+    /// `sources`: the document types to offer (the first is the default); `folder`: where scans go unless the person
+    /// chose another; `defaultsPrefix`: a prefix for the keys the settings are kept under in the host's preferences.
+    public init(sources: [Source] = Source.allCases, folder defaultFolder: URL? = nil, defaultsPrefix: String = "") {
+        precondition(!sources.isEmpty)
+        self.sources = sources
+        self.defaultsPrefix = defaultsPrefix
         let d = UserDefaults.standard
-        if let data = d.data(forKey: "settings"), let s = try? JSONDecoder().decode(ScanSettings.self, from: data) {
+        if let data = d.data(forKey: defaultsPrefix + "settings"),
+           let s = try? JSONDecoder().decode(ScanSettings.self, from: data), sources.contains(s.source) {
             settings = s
         } else {
-            settings = ScanSettings(source: .colorNegative)
+            settings = ScanSettings(source: sources[0])
         }
         let pictures = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first!
-        folder = d.string(forKey: "folder").map { URL(fileURLWithPath: $0) } ?? pictures.appendingPathComponent("V100Scan")
+        folder = d.string(forKey: defaultsPrefix + "folder").map { URL(fileURLWithPath: $0) }
+            ?? defaultFolder ?? pictures.appendingPathComponent("V100Scan")
     }
 
-    func save() {
+    public func save() {
         let d = UserDefaults.standard
-        d.set(try? JSONEncoder().encode(settings), forKey: "settings")
-        d.set(folder.path, forKey: "folder")
+        d.set(try? JSONEncoder().encode(settings), forKey: defaultsPrefix + "settings")
+        d.set(folder.path, forKey: defaultsPrefix + "folder")
     }
 
-    var problem: String? {
+    public var problem: String? {
         if !settings.format.supports(settings.imageType) { return Tx.t("jpeg16") }
         return settings.problem(supportedResolutions: unit?.resolutions ?? [])
     }
@@ -64,11 +78,11 @@ final class AppModel: ObservableObject {
         return r.isEmpty ? [settings.resolution] : r
     }
 
-    var selectedCount: Int { marquees.filter(\.selected).count }
+    public var selectedCount: Int { marquees.filter(\.selected).count }
 
     // MARK: - Scanner
 
-    func connect() async {
+    public func connect() async {
         phase = .searching
         message = Tx.t("searching")
         do {
@@ -90,7 +104,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func setSource(_ s: Source) async {
+    public func setSource(_ s: Source) async {
         guard s != settings.source else { return }
         let old = settings
         settings.source = s
@@ -112,7 +126,7 @@ final class AppModel: ObservableObject {
         previewImage = nil; shown = nil; marquees = []; previewUnit = nil; previewSize = .zero
     }
 
-    func runPreview() async {
+    public func runPreview() async {
         guard phase == .ready else { return }
         phase = .busy
         progress = nil
@@ -143,13 +157,13 @@ final class AppModel: ObservableObject {
         marquees = []
     }
 
-    func detectFrames() {
+    public func detectFrames() {
         guard let img = previewImage, let g = GrayImage(cgImage: img) else { return }
         let found = FrameDetection.detect(g, pixelsPerMM: previewPPI / 25.4, marginMM: marginMM)
         marquees = marquees.filter(\.manual) + found.map { Marquee(rect: $0.rect, selected: $0.hasContent, manual: false) }
     }
 
-    func runScan() async {
+    public func runScan() async {
         guard phase == .ready, let u = unit else { return }
         if let p = problem { message = p; return }
         var areas = marquees.filter(\.selected).map { $0.rect.previewPixelsToCM(ppi: previewPPI) }
@@ -172,27 +186,28 @@ final class AppModel: ObservableObject {
             lastFiles = files.map(\.url)
             let secs = Int(Date().timeIntervalSince(t0))
             message = String(format: Tx.t("scanned"), files.count, "\(secs / 60) min \(secs % 60) s")
+            if let onScanned, let m = try await onScanned(files, settings) { message = m }
         } catch {
             message = cancelled ? Tx.t("cancel") : String(describing: error)
         }
     }
 
-    func cancel() { cancelled = true; scanner.cancel() }
+    public func cancel() { cancelled = true; scanner.cancel() }
 
     // MARK: - Areas
 
-    func toggle(_ id: UUID) {
+    public func toggle(_ id: UUID) {
         if let i = marquees.firstIndex(where: { $0.id == id }) { marquees[i].selected.toggle() }
     }
 
-    func remove(_ id: UUID) { marquees.removeAll { $0.id == id } }
+    public func remove(_ id: UUID) { marquees.removeAll { $0.id == id } }
 
-    func addManual(_ r: CGRect) {
+    public func addManual(_ r: CGRect) {
         let bounds = CGRect(origin: .zero, size: previewSize)
         let c = r.intersection(bounds)
         guard !c.isNull, c.width >= 8, c.height >= 8 else { return }
         marquees.append(Marquee(rect: c, selected: true, manual: true))
     }
 
-    func selectAll(_ on: Bool) { for i in marquees.indices { marquees[i].selected = on } }
+    public func selectAll(_ on: Bool) { for i in marquees.indices { marquees[i].selected = on } }
 }

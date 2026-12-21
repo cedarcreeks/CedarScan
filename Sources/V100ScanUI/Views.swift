@@ -6,10 +6,13 @@ import V100Kit
 /// Line Tools build with this name. Works with Xcode too.
 typealias ViewState = SwiftUI.State
 
-struct ContentView: View {
+/// The whole scanning window: settings on the left, the preview with its frames on the right, the status bar below.
+public struct ScanView: View {
     @ObservedObject var model: AppModel
 
-    var body: some View {
+    public init(model: AppModel) { self.model = model }
+
+    public var body: some View {
         VStack(spacing: 0) {
             HSplitView {
                 SettingsPanel(model: model)
@@ -36,7 +39,7 @@ struct SettingsPanel: View {
                     get: { model.settings.source },
                     set: { s in Task { await model.setSource(s) } }
                 )) {
-                    ForEach(Source.allCases, id: \.self) { Text(Tx.t("src." + $0.rawValue)).tag($0) }
+                    ForEach(model.sources, id: \.self) { Text(Tx.t("src." + $0.rawValue)).tag($0) }
                 }
             }
             Section(Tx.t("destination")) {

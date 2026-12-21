@@ -7,8 +7,8 @@ import V100Kit
 /// scanned at 300 ppi and 48 bits. Writes what it saw to REPORT.json (and window captures next to it) and quits with 0
 /// only if every step did what it should. Restores the settings it changed.
 @MainActor
-enum SelfTest {
-    static func run(_ m: AppModel, report: URL) async {
+public enum SelfTest {
+    public static func run(_ m: AppModel, report: URL) async {
         let dir = report.deletingLastPathComponent()
         var steps: [[String: Any]] = []
         var ok = true
@@ -19,9 +19,9 @@ enum SelfTest {
             d["pass"] = pass
             steps.append(d)
         }
-        let savedSettings = m.settings, savedFolder = m.folder, savedMargin = m.marginMM
+        let savedSettings = m.settings, savedFolder = m.folder, savedMargin = m.marginMM, savedHook = m.onScanned
         defer {
-            m.settings = savedSettings; m.folder = savedFolder; m.marginMM = savedMargin; m.save()
+            m.settings = savedSettings; m.folder = savedFolder; m.marginMM = savedMargin; m.onScanned = savedHook; m.save()
         }
 
         step("connected", m.phase == .ready && m.scanner.isV100, ["scanner": m.scannerName, "phase": "\(m.phase)"])
@@ -57,6 +57,10 @@ enum SelfTest {
         m.settings.prefix = "selftest_"
         m.settings.startNumber = 1
         step("settings_valid", m.problem == nil, ["problem": m.problem ?? ""])
+        m.settings.rotation = .none
+        // the host's hook gets the files and its answer becomes the status line (what CedarLabs uses to import them)
+        var hookFiles: [ScannedFile] = []
+        m.onScanned = { files, _ in hookFiles = files; return "host got \(files.count)" }
         let t0 = Date()
         await m.runScan()
         capture(dir.appendingPathComponent("selftest_after_scan.png"))
@@ -75,6 +79,8 @@ enum SelfTest {
             scanOK = false
         }
         step("scan", scanOK, dims)
+        step("host_hook", hookFiles.map(\.url) == m.lastFiles && !hookFiles.isEmpty && m.message == "host got 1",
+             ["files": hookFiles.map(\.url.path), "message": m.message])
         finish(report, steps, ok)
     }
 

@@ -18,7 +18,9 @@ workflow back on top of that driver: film types, automatic frame detection, 48-b
   restoration.
 - **Files**: TIFF, PNG or JPEG, numbered names (`roll12_0001.tif`…) that never overwrite an earlier scan, turned
   90° or 180° if you want (film frames come out standing).
-- **Command line**: `v100scan-cli` does the same from scripts (`info`, `preview`, `scan`, `detect`).
+- **Command line**: `v100scan-cli` does the same from scripts (`info`, `preview`, `scan`, `detect`, `stats`).
+- **For other apps**: `V100Kit` (the scanner session, frame detection, Epson's settings) and `V100ScanUI` (the whole
+  scanning window as a SwiftUI view, with a hook that receives each scan's files) are Swift packages.
 - English and Spanish.
 
 ## Install
