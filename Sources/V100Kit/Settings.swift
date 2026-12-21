@@ -126,11 +126,30 @@ public struct ScanSettings: Codable, Equatable, Sendable {
     /// File names are `prefix` + a 4-digit number, starting at `startNumber`, never overwriting a file.
     public var prefix = "scan"
     public var startNumber = 1
+    /// Each file is turned this way after the scan (film lies along the holder, so a landscape frame comes out standing).
+    public var rotation: Rotation = .none
 
     public init(source: Source) {
         self.source = source
         imageType = source.defaultImageType
         resolution = source.defaultResolution
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case source, imageType, resolution, corrections, format, prefix, startNumber, rotation
+    }
+
+    /// Settings saved by an older version lack the newer keys: those take their defaults instead of failing.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(source: try c.decode(Source.self, forKey: .source))
+        imageType = try c.decodeIfPresent(ImageType.self, forKey: .imageType) ?? imageType
+        resolution = try c.decodeIfPresent(Int.self, forKey: .resolution) ?? resolution
+        corrections = try c.decodeIfPresent(Corrections.self, forKey: .corrections) ?? corrections
+        format = try c.decodeIfPresent(FileFormat.self, forKey: .format) ?? format
+        prefix = try c.decodeIfPresent(String.self, forKey: .prefix) ?? prefix
+        startNumber = try c.decodeIfPresent(Int.self, forKey: .startNumber) ?? startNumber
+        rotation = try c.decodeIfPresent(Rotation.self, forKey: .rotation) ?? rotation
     }
 
     /// What is wrong with these settings, or nil. The scanner accepts some of these and does something else.

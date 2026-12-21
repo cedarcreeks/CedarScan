@@ -2,6 +2,7 @@
 // Command Line Tools have no XCTest, so this is a plain executable that counts failures and exits non-zero.
 import CoreGraphics
 import Foundation
+import ImageIO
 import V100Kit
 
 var failures = 0, checks = 0
@@ -194,6 +195,97 @@ for y in 0..<rh { for x in 0..<rw {
 } }
 check(same && rot.width == rh && rot.height == rw, "the rotated preview matches the geometry pixel by pixel")
 check(src.rotatedCCW().rotatedCCW().rotatedCCW().rotatedCCW() == src, "four quarter turns give the image back")
+
+// MARK: - Turning the scanned files
+
+// a 3×2 image with one byte per pixel, turned a quarter clockwise, by hand:
+//   a b c        d a
+//   d e f   →    e b
+//                f c
+let abc = PixelBuffer(width: 3, height: 2, bytesPerPixel: 1, bytes: Array("abcdef".utf8))
+check(abc.rotated(quarterTurns: 1) == PixelBuffer(width: 2, height: 3, bytesPerPixel: 1, bytes: Array("daebfc".utf8)),
+      "a quarter turn clockwise puts the bottom-left pixel at the top-left")
+check(abc.rotated(quarterTurns: 2).bytes == Array("fedcba".utf8), "half a turn reverses the pixels")
+check(abc.rotated(quarterTurns: 3) == PixelBuffer(width: 2, height: 3, bytesPerPixel: 1, bytes: Array("cfbead".utf8)),
+      "a quarter turn counter-clockwise puts the top-right pixel at the top-left")
+var tr = Rng(s: 23)
+for _ in 0..<200 {
+    let (w, h, bpp) = (tr.int(1...17), tr.int(1...17), [1, 2, 3, 4, 6, 8][tr.int(0...5)])
+    let p = PixelBuffer(width: w, height: h, bytesPerPixel: bpp, bytes: (0..<(w * h * bpp)).map { _ in UInt8(tr.int(0...255)) })
+    let q = tr.int(-5...9)
+    check(p.rotated(quarterTurns: q).rotated(quarterTurns: -q) == p, "a turn and its opposite give the image back")
+    check(p.rotated(quarterTurns: 1).rotated(quarterTurns: 1) == p.rotated(quarterTurns: 2), "two quarter turns are half a turn")
+    if bpp == 4 {
+        let r = RGBAImage(width: w, height: h, bytes: p.bytes).rotatedCCW()
+        check(p.rotated(quarterTurns: 3).bytes == r.bytes, "the file turn and the preview turn agree (counter-clockwise)")
+    }
+}
+check(Rotation.allCases.map(\.exifOrientation) == [1, 8, 6, 3], "orientation tags: none 1, left 8, right 6, 180° 3")
+
+/// The image's pixels, rows packed (no padding).
+func packedPixels(_ img: CGImage) -> [UInt8] {
+    let data = img.dataProvider!.data! as Data
+    let rowBytes = img.width * img.bitsPerPixel / 8
+    var out: [UInt8] = []
+    for y in 0..<img.height { out += data[(y * img.bytesPerRow)..<(y * img.bytesPerRow + rowBytes)] }
+    return out
+}
+func readImage(_ url: URL) -> (CGImage, [CFString: Any])? {
+    guard let s = CGImageSourceCreateWithURL(url as CFURL, nil), let i = CGImageSourceCreateImageAtIndex(s, 0, nil) else {
+        return nil
+    }
+    return (i, (CGImageSourceCopyPropertiesAtIndex(s, 0, nil) as? [CFString: Any]) ?? [:])
+}
+let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("v100checks-\(getpid())")
+try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+defer { try? FileManager.default.removeItem(at: tmp) }
+for (name, uti, bits, channels, space) in [
+    ("rgb16.tiff", "public.tiff", 16, 3, CGColorSpace(name: CGColorSpace.sRGB)!),
+    ("gray8.png", "public.png", 8, 1, CGColorSpaceCreateDeviceGray()),
+] {
+    let (w, h) = (13, 29)
+    let bpp = bits / 8 * channels
+    var fr = Rng(s: UInt64(bits * 31 + channels))
+    let bytes = (0..<(w * h * bpp)).map { _ in UInt8(fr.int(0...255)) }
+    let info: UInt32 = bits == 16 ? CGBitmapInfo.byteOrder16Big.rawValue : 0
+    let img = CGImage(width: w, height: h, bitsPerComponent: bits, bitsPerPixel: bits * channels, bytesPerRow: w * bpp,
+                      space: space, bitmapInfo: CGBitmapInfo(rawValue: info | CGImageAlphaInfo.none.rawValue),
+                      provider: CGDataProvider(data: Data(bytes) as CFData)!, decode: nil, shouldInterpolate: false,
+                      intent: .defaultIntent)!
+    let url = tmp.appendingPathComponent(name)
+    let d = CGImageDestinationCreateWithURL(url as CFURL, uti as CFString, 1, nil)!
+    CGImageDestinationAddImage(d, img, [kCGImagePropertyDPIWidth: 600, kCGImagePropertyDPIHeight: 300] as CFDictionary)
+    check(CGImageDestinationFinalize(d), "\(name): written")
+    let before = try! Data(contentsOf: url)
+    try? FileRotation.rotate(url, .none)
+    check(try! Data(contentsOf: url) == before, "\(name): no rotation leaves the file as it was")
+    guard let (orig, _) = readImage(url) else { check(false, "\(name): readable"); continue }
+    let origPx = packedPixels(orig)
+    do { try FileRotation.rotate(url, .right) } catch { check(false, "\(name): turned right (\(error))") }
+    guard let (r, props) = readImage(url) else { check(false, "\(name): readable after turning"); continue }
+    check(r.width == h && r.height == w && r.bitsPerComponent == bits && r.bitsPerPixel == bits * channels,
+          "\(name): turned right keeps the format and swaps the sides (\(r.width)×\(r.height), \(r.bitsPerPixel) bits)")
+    check(packedPixels(r) == PixelBuffer(width: w, height: h, bytesPerPixel: bpp, bytes: origPx).rotated(quarterTurns: 1).bytes,
+          "\(name): every pixel lands where a clockwise turn puts it")
+    check((props[kCGImagePropertyDPIWidth] as? Double).map { Int($0.rounded()) } == 300
+          && (props[kCGImagePropertyDPIHeight] as? Double).map { Int($0.rounded()) } == 600,
+          "\(name): the resolution turns with the image (\(props[kCGImagePropertyDPIWidth] ?? "?")×\(props[kCGImagePropertyDPIHeight] ?? "?"))")
+    check((props[kCGImagePropertyOrientation] as? Int ?? 1) == 1, "\(name): no orientation tag left to turn it twice")
+    try? FileRotation.rotate(url, .left)
+    check(readImage(url).map { packedPixels($0.0) } == origPx, "\(name): right then left gives the scan back")
+    let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: tmp.path).filter { $0.hasSuffix(".turning") }) ?? []
+    check(leftovers.isEmpty, "\(name): no temporary file left behind \(leftovers)")
+}
+
+// settings saved before the rotation existed still load
+let old = #"{"source":"colorNegative","imageType":"color48","resolution":2400,"format":"tiff","prefix":"roll","startNumber":7,"corrections":{"unsharpMask":1,"descreening":0,"backlightCorrection":0,"dustRemoval":2,"colorRestoration":false}}"#
+let oldS = try? JSONDecoder().decode(ScanSettings.self, from: Data(old.utf8))
+check(oldS?.rotation == Rotation.none && oldS?.prefix == "roll" && oldS?.startNumber == 7 && oldS?.corrections.dustRemoval == 2,
+      "settings saved by 0.1 load, with no rotation")
+var newS = ScanSettings(source: .rawFilm)
+newS.rotation = .left
+newS.corrections.unsharpMask = 3
+check((try? JSONDecoder().decode(ScanSettings.self, from: JSONEncoder().encode(newS))) == newS, "settings survive saving")
 
 print("V100Checks: \(checks) checks, \(failures) failures")
 exit(failures == 0 ? 0 : 1)

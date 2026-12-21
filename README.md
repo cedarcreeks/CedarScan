@@ -16,7 +16,8 @@ workflow back on top of that driver: film types, automatic frame detection, 48-b
   V100's optical limit for film).
 - **Epson corrections**, from Epson's driver: unsharp mask, descreening, backlight correction, dust removal and colour
   restoration.
-- **Files**: TIFF, PNG or JPEG, numbered names (`roll12_0001.tif`…) that never overwrite an earlier scan.
+- **Files**: TIFF, PNG or JPEG, numbered names (`roll12_0001.tif`…) that never overwrite an earlier scan, turned
+  90° or 180° if you want (film frames come out standing).
 - **Command line**: `v100scan-cli` does the same from scripts (`info`, `preview`, `scan`, `detect`).
 - English and Spanish.
 
@@ -39,9 +40,11 @@ Connect the V100 by USB, put the film holder on the glass, choose the document t
 ## Tested
 
 On an Epson Perfection V100 Photo, macOS 27.3, Apple Silicon (M5), with a 35 mm colour negative strip:
-`bash scripts/end_to_end.sh` sees the scanner, finds the six frames, scans a frame at 600 ppi and 48 bits and runs the
-app's self-test (preview, frames, a drawn area, a scan). `bash scripts/verify.sh` runs 1,500+ checks with no scanner
-(frame detection on generated strips, the preview geometry, file naming). **Not yet tried**: the slide holder,
+`bash scripts/end_to_end.sh` sees the scanner, finds the six frames, scans a frame at 600 ppi and 48 bits turned right,
+checks that an Epson correction reaches the driver and runs the app's self-test (preview, frames, a drawn area, a scan).
+`bash scripts/verify.sh` runs 2,000+ checks with no scanner (frame detection on generated strips, the preview geometry,
+file naming, turning files). Backlight correction, colour restoration and unsharp mask change the scan as expected;
+dust removal showed no difference on the frame tried ([details](docs/DECISIONS.md)). **Not yet tried**: the slide holder,
 Intel Macs, macOS 13–26, other Epson scanners (the driver covers many; the app may work with them).
 
 Found a problem? Open an issue with your Mac, macOS version and what the scanner did.

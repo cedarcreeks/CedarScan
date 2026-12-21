@@ -2,9 +2,11 @@
 //   v100scan-cli info
 //   v100scan-cli preview --source color-negative --out preview.png       (prints the frames it finds, in JSON)
 //   v100scan-cli detect preview.png [--ppi 300]
+//   v100scan-cli stats FILE                       (size, bits, mean of each channel in the Mac's RGB, 0–1: to compare scans)
 //   v100scan-cli scan --source color-negative --resolution 2400 --type color48 --out ~/Scans [--frames auto|all|1,3]
 //                 [--format tiff|jpeg|png] [--prefix roll12_] [--start 1] [--unsharp 0-3] [--dust 0-3]
-//                 [--backlight 0-3] [--descreen 0-4] [--color-restoration] [--margin-mm 0] [--area x,y,w,h (cm)]
+//                 [--backlight 0-3] [--descreen 0-4] [--color-restoration] [--rotate none|left|right|upsideDown]
+//                 [--margin-mm 0] [--area x,y,w,h (cm)]
 import AppKit
 import Foundation
 import V100Kit
@@ -14,10 +16,10 @@ let sources: [String: Source] = [
     "raw-film": .rawFilm,
 ]
 let usage = """
-    usage: v100scan-cli info | preview --source S --out FILE.png | detect FILE.png [--ppi N] |
+    usage: v100scan-cli info | preview --source S --out FILE.png | detect FILE.png [--ppi N] | stats FILE |
            scan --source S --out DIR [--resolution N] [--type color48|color24|gray16|gray8|blackAndWhite] [--frames auto|all|1,2]
                 [--format tiff|jpeg|png] [--prefix P] [--start N] [--unsharp N] [--dust N] [--backlight N] [--descreen N]
-                [--color-restoration] [--margin-mm X] [--area x,y,w,h]
+                [--color-restoration] [--rotate none|left|right|upsideDown] [--margin-mm X] [--area x,y,w,h]
     sources: \(sources.keys.sorted().joined(separator: ", "))
     """
 
@@ -45,6 +47,7 @@ func settings() -> ScanSettings {
     if let v = value("--backlight") { st.corrections.backlightCorrection = Int(v) ?? -1 }
     if let v = value("--descreen") { st.corrections.descreening = Int(v) ?? -1 }
     if args.contains("--color-restoration") { st.corrections.colorRestoration = true }
+    if let v = value("--rotate") { guard let r = Rotation(rawValue: v) else { fail("unknown --rotate \(v)") }; st.rotation = r }
     return st
 }
 
@@ -68,6 +71,19 @@ func framesJSON(_ f: [DetectedFrame], ppi: Double) -> [[String: Any]] {
     }
 }
 
+/// Mean of each channel, 0–1, after drawing the image into the Mac's RGB (colour-managed, 8 bits): for comparing scans
+/// with each other, not for absolute values.
+func channelMeans(_ img: CGImage) -> [Double] {
+    let (w, h) = (img.width, img.height)
+    guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+          let data = { ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h)); return ctx.data }() else { return [] }
+    let p = data.bindMemory(to: UInt8.self, capacity: w * h * 4)
+    var sum = [0.0, 0.0, 0.0]
+    for i in 0..<(w * h) { for k in 0..<3 { sum[k] += Double(p[i * 4 + k]) } }
+    return sum.map { $0 / Double(w * h) / 255 }
+}
+
 @MainActor
 func run() async throws {
     guard let cmd = args.first else { fail(usage) }
@@ -78,6 +94,12 @@ func run() async throws {
               let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { fail("cannot read the image") }
         let ppi = value("--ppi").flatMap(Double.init) ?? 300
         print(json(["frames": framesJSON(frames(img, ppi: ppi, marginMM: margin), ppi: ppi)]))
+        return
+    case "stats":
+        guard args.count > 1, let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: args[1]) as CFURL, nil),
+              let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { fail("cannot read the image") }
+        print(json(["size_px": [img.width, img.height], "bits_per_channel": img.bitsPerComponent,
+                    "mean": channelMeans(img).map { ($0 * 10000).rounded() / 10000 }]))
         return
     case "info", "preview", "scan": break
     default: fail(usage)

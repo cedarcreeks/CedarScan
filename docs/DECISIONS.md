@@ -25,8 +25,8 @@ real strip, at the same place on a 300 ppi preview and a 150 ppi raw scan (withi
 
 ## D3 · The preview's resolution comes from its pixels (21-dec-2026)
 
-The driver reports `overviewResolution = 300`, but in the app one preview arrived at 780 × 5771 px (600 ppi) while the
-CLI got 390 × 2885. Areas computed with the reported value would have been off by a factor of two. The app and the CLI
+The driver reports `overviewResolution = 300`, but some previews arrive at 780 × 5771 px (600 ppi) instead of 390 × 2885:
+first seen in the app, later in the CLI too, after other scans in the same run. Areas computed with the reported value would have been off by a factor of two. The app and the CLI
 take the resolution from the preview's size and the unit's area (`UnitInfo.previewPPI`); a check holds it.
 
 ## D4 · Command Line Tools only (21-dec-2026)
@@ -35,3 +35,32 @@ Anyone with `xcode-select --install` can build it: SwiftPM, no Xcode project. Sw
 macro plugin, so the code uses the same property wrapper under another name (`ViewState`). No XCTest either: the checks
 are an executable (`V100Checks`) that exits non-zero on a failure; `scripts/verify.sh` runs them and was checked
 against four planted bugs (frame detection, geometry, file names, preview resolution), each caught.
+
+## D5 · Epson's corrections, set from the driver's own values and measured (21-dec-2026)
+
+`ICScannerFeatureEnumeration.currentValue` is an unretained (`assign`) property; 0.1 set it to a fresh `NSNumber`, which
+the compiler warns may be freed at once. It worked only because small `NSNumber`s are tagged pointers that are never
+freed. From 0.2 the value is one of the feature's own `values` (kept alive by the feature), read back after setting, and
+a correction the unit does not offer is an error instead of being skipped.
+
+Measured on the V100 with a colour negative strip in the positive-film unit, frame 2 at 600 ppi, 24-bit, against two
+plain scans of the same frame (they differ by 1.6 levels on average, p99 7, sharpness 34.8–35.2):
+
+| correction | effect |
+|---|---|
+| backlight correction, high | much brighter: mean 0.31 → 0.59 |
+| colour restoration | colours rebalanced: mean RGB 110/51/32 → 122/153/182 |
+| unsharp mask, high | sharper: Laplacian variance 39.3–39.7 against 34.8–35.2 |
+| dust removal, high | no difference beyond the scan-to-scan noise on this frame (two scans): not shown to work, nor to fail |
+| descreening | not tried (it is for printed matter on the flatbed) |
+
+`scripts/end_to_end.sh` checks the backlight correction on every run; with the corrections dropped on purpose its two
+scans come out equal (0.31 and 0.31) and the step fails.
+
+## D6 · Turning the files (21-dec-2026)
+
+Film lies along the holder, so a 36 × 24 mm frame comes out standing (566 × 850 px). Epson Scan had rotate buttons; here
+it is a setting (none, 90° left, 90° right, 180°) applied to each file after the scan by moving the pixels themselves,
+keeping the format, bit depth, colour profile and resolution (swapped with the sides). Writing only the orientation tag
+would be lighter but some editors ignore it; the tag is the fallback for 1-bit black & white, whose pixels are not whole
+bytes.

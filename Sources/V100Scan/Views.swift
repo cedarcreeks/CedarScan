@@ -65,6 +65,9 @@ struct SettingsPanel: View {
                 Picker(Tx.t("format"), selection: $model.settings.format) {
                     ForEach(FileFormat.allCases, id: \.self) { Text($0.rawValue.uppercased()).tag($0) }
                 }
+                Picker(Tx.t("rotate"), selection: $model.settings.rotation) {
+                    ForEach(Rotation.allCases, id: \.self) { Text(Tx.t("rot.\($0.rawValue)")).tag($0) }
+                }
             }
             if model.settings.source.isFilm {
                 Section(Tx.t("frames")) {

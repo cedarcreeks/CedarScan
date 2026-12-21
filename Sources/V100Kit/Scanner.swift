@@ -207,6 +207,7 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
                 d.requestScan()
             }
             guard let url else { throw ScanError.scan("the driver did not write a file") }
+            try FileRotation.rotate(url, settings.rotation)
             out.append(ScannedFile(url: url, areaCM: area))
         }
         progress?(areas.count, areas.count)
@@ -225,14 +226,27 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
         }
         u.pixelDataType = s.imageType.isColor ? .RGB : (s.imageType == .blackAndWhite ? .BW : .gray)
         u.scanArea = area.intersection(CGRect(origin: .zero, size: u.physicalSize))
-        let want = s.corrections.vendorValues
+        var want = s.corrections.vendorValues
         for f in u.vendorFeatures ?? [] {
-            guard let k = f.internalName, let v = want[k] else { continue }
+            guard let k = f.internalName, let v = want.removeValue(forKey: k) else { continue }
             if let e = f as? ICScannerFeatureEnumeration {
-                e.currentValue = NSNumber(value: v)
+                // `currentValue` is an unretained (assign) property: it must point at one of the feature's own `values`,
+                // which the feature keeps alive. A fresh NSNumber would be freed as soon as it was set.
+                guard let choice = e.values.first(where: { $0.intValue == v }) else {
+                    throw ScanError.invalid("\(f.humanReadableName) cannot be \(v) (the driver offers \(e.values.map(\.intValue)))")
+                }
+                e.currentValue = choice
+                guard (e.currentValue as? NSNumber)?.intValue == v else {
+                    throw ScanError.invalid("the driver did not take \(f.humanReadableName) = \(v)")
+                }
             } else if let b = f as? ICScannerFeatureBoolean {
                 b.value = v != 0
+                guard b.value == (v != 0) else { throw ScanError.invalid("the driver did not take \(f.humanReadableName)") }
             }
+        }
+        // a correction the user asked for that this unit does not have is an error, not a silent no-op
+        if let (k, _) = want.first(where: { $0.value != 0 }) {
+            throw ScanError.invalid("this part of the scanner has no \(k) (it offers \((u.vendorFeatures ?? []).compactMap(\.internalName)))")
         }
     }
 
