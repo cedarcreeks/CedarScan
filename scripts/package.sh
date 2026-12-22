@@ -17,6 +17,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 install -m 0644 "$ROOT/brand/CedarScan.icns" "$APP/Contents/Resources/CedarScan.icns"
 cp "$CEDARSCAN_BINARY" "$APP/Contents/MacOS/CedarScan"
+strip -S "$APP/Contents/MacOS/CedarScan"  # the debug map keeps the path of every object file on the Mac that built it
 if [ -z "${CEDAR_V100:-}" ]; then
     CEDAR_V100="$(bash "$ROOT/scripts/driver.sh")" || { echo "the app goes without it: only Epson's driver" >&2; CEDAR_V100=none; }
 fi
@@ -46,4 +47,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 codesign --force --sign - "$APP" >&2
+# Nothing about whoever builds it: their folder carries their user name. In the bytes: `strings` skips the symbol table.
+if found="$(LC_ALL=C grep -rlaF "$HOME/" "$APP")"; then
+    echo "the app carries paths of this Mac: $found" >&2; exit 1
+fi
 echo "$APP"
