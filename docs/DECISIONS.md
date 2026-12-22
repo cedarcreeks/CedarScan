@@ -347,4 +347,15 @@ within 1 mm of Epson's. That second one is what found fault 3. The last two runs
 taken out of the installer: 0.08 to 0.25 mm, and each channel's mean 0.989–0.998 of Epson's.
 
 The download has the driver for Apple Silicon only: Rust here cannot build for Intel yet. On an Intel Mac the app works as before,
-with Epson's driver, and does not offer it (`OwnDriver.runs`).
+with Epson's driver, and does not offer it (`OwnDriver.runs`). **Since 0.5.1 it is for both** (D25).
+
+## D25 · The driver for Intel Macs too, and a scanner that is taken (22-dec, 0.5.1)
+
+The author let Rust's component for Intel be downloaded, so the driver in the app is now for both (`lipo`: x86_64 and arm64), 700 kB
+more. Checked without an Intel Mac, under Rosetta: its 50 tests, and the V100 itself. The same piece of film at 600 ppi and 48 bits,
+four times in the order arm, Intel, Intel, arm: the means of each channel differ by at most 0.10 levels of 255 between the two
+builds, and by 0.10 between two passes of the same one. Not tried on a real Intel Mac.
+
+On the way, the first scan failed with «Failed to create IOUSBHostInterface»: Epson's driver process had kept the scanner since a
+while before, and gave it back when a session was opened and closed. That error (0xe00002c9, 6 of 6 while Epson's driver previews) is now
+`InUse`, and the program says that another one has the scanner instead of repeating what macOS says.

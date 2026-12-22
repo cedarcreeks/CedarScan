@@ -180,6 +180,8 @@ fn open_object(cls: &AnyClass, service: u32) -> Result<Retained<AnyObject>> {
     // SAFETY: `service` comes from `IOServiceGetMatchingService` and is not used again: the object keeps its own.
     unsafe { IOObjectRelease(service) };
     object.ok_or_else(|| match &error {
+        // «Failed to create IOUSBHostInterface»: what a scanner that Epson's driver has open answers (measured, 22-dec).
+        Some(e) if e.code() as u32 == 0xe000_02c9 => ScannerError::InUse,
         Some(e) => failure(e),
         None => ScannerError::Transport("the USB could not be opened".into()),
     })
@@ -221,7 +223,7 @@ fn failure(e: &NSError) -> ScannerError {
     match e.code() as u32 {
         0xe000_02d6 => ScannerError::Timeout,
         0xe000_02c0 | 0xe000_02d8 | 0xe000_02eb | 0xe000_02ed => ScannerError::Disconnected,
-        0xe000_02c5 => ScannerError::Transport("another program is using the scanner".into()),
+        0xe000_02c5 => ScannerError::InUse,
         code => ScannerError::Transport(format!("{code:#010x}: {}", e.localizedDescription())),
     }
 }

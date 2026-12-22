@@ -14,7 +14,7 @@ cedar-v100 scan --source film --ppi 2400 --type color48 --area 5,49,23,35 --out 
 | Film | 300, 600, 1200, 2400, 3200 ppi, and 4800 and 6400 as Epson's driver makes them; any other from 50 up, reduced |
 | Glass | 150, 300, 600 ppi whole; 1200, 2400 and 3200 for part of it |
 | Types | `color48`, `color24`, `gray16`, `gray8`: TIFF with gamma 1.8 and its profile, like Epson's |
-| Exit codes | 0 done · 2 wrong order · 3 no scanner · 4 cancelled (SIGINT, SIGTERM) · 5 scanner or USB · 6 file |
+| Exit codes | 0 done · 2 wrong order · 3 no scanner · 4 cancelled (SIGINT, SIGTERM) · 5 scanner or USB · 6 file · 7 another program has it |
 
 **Epson's driver has to be installed** (the [ICA Scanner Driver](https://ftp.epson.com/drivers/ESICA_5.8.23.dmg)): the
 V100 has no firmware of its own, it is loaded each time the scanner is switched on, and Epson's licence does not allow

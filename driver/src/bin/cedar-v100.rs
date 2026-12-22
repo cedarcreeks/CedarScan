@@ -2,7 +2,7 @@
 //!
 //! On standard output, a line per step: `progress 0` to `progress 100`, `saving` and `done 1101x1656 /path`. On SIGTERM or
 //! Ctrl-C it leaves the scanner free and exits with 4. The other codes: 2, the command is wrong; 3, there is no scanner; 5, the
-//! scanner or USB; 6, the file.
+//! scanner or USB; 6, the file; 7, another program has the scanner.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -154,6 +154,7 @@ fn main() -> ExitCode {
         ScannerError::NotFound => (3, "no Epson Perfection V100 on USB: connect it and switch it on".into()),
         ScannerError::Cancelled => (4, "cancelled".into()),
         ScannerError::File(e) => (6, e),
+        ScannerError::InUse => (7, "another program has the scanner open (Image Capture, Preview, a scan with Epson's driver): close it, and try again".into()),
         e => (5, format!("the scanner failed: {e:?}")),
     };
     eprintln!("{what}");

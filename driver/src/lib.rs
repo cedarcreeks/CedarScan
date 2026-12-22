@@ -29,6 +29,8 @@ pub struct UsbId {
 pub enum ScannerError {
     NotFound,
     Disconnected,
+    /// Another program has it open: macOS gives the USB interface to one at a time.
+    InUse,
     Timeout,
     Protocol(String),
     Transport(String),

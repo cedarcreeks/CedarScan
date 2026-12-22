@@ -1155,7 +1155,7 @@ do {
         let before = files()
         s = ScanSettings(source: .rawFilm)
         for (does, wants) in [("echo 'bad area' >&2; exit 2", "Invalid settings: bad area"), ("exit 3", "No scanner found"),
-                              ("echo 'lamp' >&2; exit 5", "The scan failed: lamp"), ("touch \"$out\"; kill -9 $$", "stopped (signal 9)")] {
+                              ("echo 'lamp' >&2; exit 5", "The scan failed: lamp"), ("echo 'close it' >&2; exit 7", "The scan failed: close it"), ("touch \"$out\"; kill -9 $$", "stopped (signal 9)")] {
             let r = wait(does) { try await OwnDriver(program: standIn(does)).scan(areas: [areas[0]], settings: s, into: scans) }
             if case .failure(let e) = r { check("\(e)".contains(wants), "«\(does)» says «\(wants)»: \(e)") } else { check(false, "«\(does)» fails") }
         }

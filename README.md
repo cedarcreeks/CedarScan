@@ -87,7 +87,7 @@ You need a Mac with macOS 13 Ventura or later (Apple Silicon or Intel) and an Ep
   source ([driver/](driver/)). With a V100 connected, *Driver* in the window changes between Epson's, the default, and
   CedarScan's. On film it finds the same frames and saves the same tones and colours as Epson's, within about one level
   of 255. It scans raw film, slides and prints; it does not invert negatives and has no corrections. Epson's driver
-  still has to be installed, because the scanner's firmware comes from it. In the download it is for Apple Silicon.
+  still has to be installed, because the scanner's firmware comes from it.
 - **English or Spanish**, from the menu in the window (English by default).
 - **Command line**: `cedarscan-cli` (`info`, `preview`, `scan`, `detect`, `stats`) for scripts.
 - **For developers**: `CedarScanKit` (the scanner session, frame detection, Epson's settings) and `CedarScanUI` (the whole
@@ -140,7 +140,7 @@ Para el **Perfection V100** trae además un **driver propio** (experimental, en 
 un V100 conectado, *Driver* cambia entre el de Epson, que es el de serie, y el de CedarScan. En película encuentra los
 mismos fotogramas y guarda los mismos tonos y colores que el de Epson, con una diferencia de más o menos un nivel de 255. Escanea
 película sin invertir, diapositivas y papel; no invierte negativos ni tiene correcciones. El driver de Epson tiene que
-estar instalado igualmente, porque de él sale el firmware del escáner. En la descarga va para Apple Silicon.
+estar instalado igualmente, porque de él sale el firmware del escáner.
 
 Sirve para los 226 escáneres del driver ICA de Epson (48 con unidad de película, en la tabla de arriba); de momento se
 ha probado con el Perfection V100 Photo: si la pruebas con otro, abre una incidencia. Código con licencia MIT; el
