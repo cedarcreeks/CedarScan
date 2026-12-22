@@ -44,6 +44,13 @@ public final class AppModel: ObservableObject {
     @Published public internal(set) var previewPPI = 300.0
 
     public let scanner = Scanner()
+    /// CedarScan's own driver for the V100, if this build carries it (experimental).
+    let ownDriver = OwnDriver.bundled().map(OwnDriver.init)
+    /// Scan with it instead of Epson's.
+    @Published public private(set) var usesOwnDriver = false
+    private var quitting: NSObjectProtocol?
+    /// What is on the USB bus; the checks put a scanner there.
+    public var findOnUSB: () -> EpsonModel? = Scanner.epsonScannerOnUSB
     /// The document types offered, in this order.
     public let sources: [Source]
     /// Called with the files of each finished scan, before the status line says it is done. A non-nil answer replaces the
@@ -77,6 +84,11 @@ public final class AppModel: ObservableObject {
             ?? defaultFolder ?? pictures.appendingPathComponent("CedarScan")
         crop = d.string(forKey: defaultsPrefix + "frameCrop").flatMap(FrameCrop.init(rawValue:)) ?? .bordered
         look = PositivePreview.Look.default(for: settings.source)
+        usesOwnDriver = ownDriver != nil && d.bool(forKey: defaultsPrefix + "ownDriver")
+        // its program would go on scanning for nobody
+        quitting = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [ownDriver] _ in
+            MainActor.assumeIsolated { ownDriver?.cancel() }
+        }
     }
 
     /// Off in the app's own tests: they end with `exit`, so nothing put back afterwards was ever saved, and the person's
@@ -89,21 +101,25 @@ public final class AppModel: ObservableObject {
         d.set(try? JSONEncoder().encode(settings), forKey: defaultsPrefix + "settings")
         d.set(folder.path, forKey: defaultsPrefix + "folder")
         d.set(crop.rawValue, forKey: defaultsPrefix + "frameCrop")
+        d.set(usesOwnDriver, forKey: defaultsPrefix + "ownDriver")
     }
 
+    private var optical: Int? { usesOwnDriver ? OwnDriver.model?.opticalResolution : scanner.model?.opticalResolution }
+
     public var problem: String? {
+        if usesOwnDriver, let r = OwnDriver.refusal(settings) { return Tx.t("own." + r.rawValue) }
         if !settings.format.supports(settings.imageType) { return Tx.t("jpeg16") }
-        return settings.problem(supportedResolutions: unit?.resolutions ?? [], optical: scanner.model?.opticalResolution)
+        return settings.problem(supportedResolutions: unit?.resolutions ?? [], optical: optical)
     }
 
     var resolutions: [Int] {
         ScanSettings.resolutionChoices(supported: unit?.resolutions ?? [], preferred: unit?.preferredResolutions ?? [],
-                                       current: settings.resolution, optical: scanner.model?.opticalResolution,
+                                       current: settings.resolution, optical: optical,
                                        film: settings.source.isFilm)
     }
 
     func isInterpolated(_ r: Int) -> Bool {
-        ScanSettings.isInterpolated(r, supported: unit?.resolutions ?? [], optical: scanner.model?.opticalResolution)
+        ScanSettings.isInterpolated(r, supported: unit?.resolutions ?? [], optical: optical)
     }
 
     /// The scanner found on USB without its driver, for the link to the driver.
@@ -127,6 +143,16 @@ public final class AppModel: ObservableObject {
         phase = .searching
         message = Tx.t("searching")
         do {
+            if usesOwnDriver {
+                // it opens the scanner for each scan: Epson's driver must not have it
+                scanner.close()
+                guard findOnUSB() == OwnDriver.model else { throw ScanError.notConnected }
+                scannerName = OwnDriver.model?.name ?? ""
+                unit = OwnDriver.unit(for: settings.source)
+                phase = .ready
+                message = Tx.t("ready")
+                return
+            }
             try await scanner.find(seconds: 8)
             try await scanner.open()
             scannerName = scanner.name
@@ -139,6 +165,23 @@ public final class AppModel: ObservableObject {
             phase = f.phase
             message = f.message
         }
+    }
+
+    private func select(_ s: Source) async throws -> UnitInfo {
+        usesOwnDriver ? OwnDriver.unit(for: s) : try await scanner.select(s)
+    }
+
+    /// Changes between Epson's driver and CedarScan's. The areas of one are not exactly the other's: a new preview.
+    public func setOwnDriver(_ on: Bool) async {
+        guard ownDriver != nil, phase != .busy else { return }
+        await connecting.run {}  // one under way would be with the other driver: let it end
+        guard on != usesOwnDriver, phase != .busy else { return }
+        usesOwnDriver = on
+        unit = nil
+        clearPreview()
+        save()
+        await connect()
+        if let u = unit, !u.resolutions.contains(settings.resolution), problem != nil { settings.resolution = settings.source.defaultResolution }
     }
 
     static func runningApps() -> [(bundleID: String?, pid: Int32)] {
@@ -180,7 +223,7 @@ public final class AppModel: ObservableObject {
         if old.source != s { look = PositivePreview.Look.default(for: s) }
         guard phase == .ready || phase == .busy else { return }
         do {
-            unit = try await scanner.select(s)
+            unit = try await select(s)
             if !(unit?.resolutions.contains(settings.resolution) ?? true) { settings.resolution = s.defaultResolution }
             // a preview of another unit (glass vs film) shows a different area: it no longer applies
             if previewUnit != s.functionalUnit { clearPreview() }
@@ -200,13 +243,15 @@ public final class AppModel: ObservableObject {
             if let r = Self.blockedReason(phase: phase, hasUnit: unit != nil) { message = r }
             return
         }
+        // Epson's driver previews whatever is asked; this one would show something else than the scan
+        if usesOwnDriver, let p = problem { message = p; return }
         phase = .busy
         progress = nil
         message = Tx.t("previewing")
         defer { if phase == .busy { phase = .ready } }
         do {
-            unit = try await scanner.select(settings.source)
-            let img = try await scanner.preview(settings)
+            unit = try await select(settings.source)
+            let img = if usesOwnDriver, let ownDriver { try await ownDriver.preview(settings) } else { try await scanner.preview(settings) }
             await show(img, unit: settings.source.functionalUnit, film: settings.source.isFilm)
             if settings.source.isFilm {
                 message = String(format: Tx.t("framesFound"), marquees.count)
@@ -321,10 +366,15 @@ public final class AppModel: ObservableObject {
         let t0 = Date()
         defer { if phase == .busy { phase = .ready }; progress = nil }
         do {
-            _ = try await scanner.select(settings.source)
-            let files = try await scanner.scan(areas: areas, settings: settings, into: folder) { [weak self] i, n in
-                self?.progress = Double(i) / Double(max(n, 1))
+            _ = try await select(settings.source)
+            let step = { [weak self] (i: Int, n: Int, done: Double) in
+                self?.progress = (Double(i) + done) / Double(max(n, 1))
                 if i < n { self?.message = String(format: Tx.t("scanning"), i + 1, n) }
+            }
+            let files = if usesOwnDriver, let ownDriver {
+                try await ownDriver.scan(areas: areas, settings: settings, into: folder, progress: step)
+            } else {
+                try await scanner.scan(areas: areas, settings: settings, into: folder) { step($0, $1, 0) }
             }
             lastFiles = files.map(\.url)
             let secs = Int(Date().timeIntervalSince(t0))
@@ -335,7 +385,7 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    public func cancel() { cancelled = true; scanner.cancel() }
+    public func cancel() { cancelled = true; if usesOwnDriver { ownDriver?.cancel() } else { scanner.cancel() } }
 
     // MARK: - Areas
 

@@ -7,6 +7,7 @@
 //                 [--format tiff|jpeg|png] [--prefix roll12_] [--start 1] [--unsharp 0-3] [--dust 0-3]
 //                 [--backlight 0-3] [--descreen 0-4] [--color-restoration] [--rotate none|left|right|upsideDown]
 //                 [--crop bordered|tight] [--margin-mm 0] [--area x,y,w,h (cm)]
+//   preview and scan take --driver own: CedarScan's own driver for the V100 (experimental), if there is one
 import AppKit
 import Foundation
 import CedarScanKit
@@ -22,6 +23,7 @@ let usage = """
                 [--format tiff|jpeg|png] [--prefix P] [--start N] [--unsharp N] [--dust N] [--backlight N] [--descreen N]
                 [--color-restoration] [--rotate none|left|right|upsideDown] [--crop bordered|tight] [--margin-mm X] [--area x,y,w,h]
            info, preview and scan: [--wait SECONDS], to try again while another program has the scanner
+           preview and scan: [--driver epson|own], own being CedarScan's driver for the V100 (experimental)
     sources: \(sources.keys.sorted().joined(separator: ", "))
     """
 
@@ -143,7 +145,17 @@ func run() async throws {
     case "info", "preview", "scan": break
     default: fail(usage)
     }
+    let which = value("--driver") ?? "epson"
+    guard which == "epson" || (which == "own" && cmd != "info") else { fail("--driver is epson or own, for preview and scan") }
+    let own = which == "own" ? OwnDriver.bundled().map(OwnDriver.init) : nil
+    if which == "own" && own == nil { fail("this build has no cedar-v100 (CEDAR_V100 can name one)") }
     let scanner = Scanner()
+    if let own {
+        try await scanning(cmd, unit: { OwnDriver.unit(for: $0) }, preview: own.preview, optical: OwnDriver.model?.opticalResolution, supported: { [] }) { areas, st, folder, step in
+            try await own.scan(areas: areas, settings: st, into: folder, progress: step)
+        }
+        return
+    }
     scanner.closeOnTermination()
     // --wait N: with the scanner open in another program, or not there yet, try again for up to N seconds
     let limit = Date().addingTimeInterval(value("--wait").flatMap(Double.init) ?? 0)
@@ -161,8 +173,7 @@ func run() async throws {
         }
     }
     defer { scanner.close() }
-    switch cmd {
-    case "info":
+    if cmd == "info" {
         var units: [[String: Any]] = []
         for s in [Source.flatbed, .positiveFilm, .colorNegative] {
             let u = try await scanner.select(s)
@@ -172,11 +183,28 @@ func run() async throws {
         print(json(["scanner": scanner.name, "is_v100": scanner.isV100, "model": scanner.model?.name ?? "",
                     "usb_product_id": scanner.device.map { String(format: "%04x", $0.usbProductID) } ?? "", "units": units,
                     "refusals": refusals]))
+        return
+    }
+    try await scanning(cmd, unit: scanner.select, preview: scanner.preview, optical: scanner.model?.opticalResolution,
+                       supported: { scanner.lastSupportedResolutions }) { areas, st, folder, step in
+        try await scanner.scan(areas: areas, settings: st, into: folder) { step($0, $1, 0) }
+    }
+}
+
+typealias Step = (Int, Int, Double) -> Void
+
+/// `preview` and `scan`, with whichever driver.
+@MainActor
+func scanning(_ cmd: String, unit: (Source) async throws -> UnitInfo, preview: (ScanSettings) async throws -> CGImage, optical: Int?,
+              supported: () -> [Int], scan: ([CGRect], ScanSettings, URL, @escaping Step) async throws -> [ScannedFile]) async throws {
+    let margin = value("--margin-mm").flatMap(Double.init) ?? 0
+    guard let crop = FrameCrop(rawValue: value("--crop") ?? "bordered") else { fail("--crop is bordered or tight") }
+    switch cmd {
     case "preview":
         let st = settings()
         guard let out = value("--out") else { fail("--out FILE.png is required") }
-        let u = try await scanner.select(st.source)
-        let img = try await scanner.preview(st)
+        let u = try await unit(st.source)
+        let img = try await preview(st)
         try savePNG(img, URL(fileURLWithPath: out))
         let ppi = u.previewPPI(imageSize: CGSize(width: img.width, height: img.height))
         let f = st.source.isFilm ? frames(img, ppi: ppi, marginMM: margin, crop: crop) : []
@@ -185,15 +213,15 @@ func run() async throws {
     case "scan":
         let st = settings()
         guard let out = value("--out") else { fail("--out DIR is required") }
-        let u = try await scanner.select(st.source)
-        if let p = st.problem(supportedResolutions: u.resolutions, optical: scanner.model?.opticalResolution) { throw ScanError.invalid(p) }
+        let u = try await unit(st.source)
+        if let p = st.problem(supportedResolutions: u.resolutions, optical: optical) { throw ScanError.invalid(p) }
         var areas: [CGRect] = []
         if let a = value("--area") {
             let v = a.split(separator: ",").compactMap { Double($0) }
             guard v.count == 4 else { fail("--area x,y,w,h in cm") }
             areas = [CGRect(x: v[0], y: v[1], width: v[2], height: v[3])]
         } else if st.source.isFilm {
-            let img = try await scanner.preview(st)
+            let img = try await preview(st)
             let ppi = u.previewPPI(imageSize: CGSize(width: img.width, height: img.height))
             let f = frames(img, ppi: ppi, marginMM: margin, crop: crop)
             let which = value("--frames") ?? "auto"
@@ -211,10 +239,11 @@ func run() async throws {
             areas = [CGRect(origin: .zero, size: u.areaCM)]
         }
         let t0 = Date()
-        let files = try await scanner.scan(areas: areas, settings: st, into: URL(fileURLWithPath: out)) { i, n in
-            if i < n { FileHandle.standardError.write("scanning \(i + 1) of \(n)…\n".data(using: .utf8)!) }
+        var last = -1
+        let files = try await scan(areas, st, URL(fileURLWithPath: out)) { i, n, _ in
+            if i < n && i != last { last = i; FileHandle.standardError.write("scanning \(i + 1) of \(n)…\n".data(using: .utf8)!) }
         }
-        print(json(["seconds": Int(Date().timeIntervalSince(t0)), "driver_resolutions": scanner.lastSupportedResolutions,
+        print(json(["seconds": Int(Date().timeIntervalSince(t0)), "driver_resolutions": supported(),
                     "files": files.map { ["path": $0.url.path, "cm": rect($0.areaCM), "driver_ppi": $0.driverPPI] }]))
     default: break
     }

@@ -44,6 +44,15 @@ struct SettingsPanel: View {
                 )) {
                     ForEach(model.sources, id: \.self) { Text(Tx.t("src." + $0.rawValue)).tag($0) }
                 }
+                if model.ownDriver != nil {
+                    Picker(Tx.t("driver"), selection: Binding(
+                        get: { model.usesOwnDriver },
+                        set: { own in Task { await model.setOwnDriver(own) } }
+                    )) {
+                        Text(Tx.t("driver.epson")).tag(false)
+                        Text(Tx.t("driver.own")).tag(true)
+                    }
+                }
             }
             Section(Tx.t("destination")) {
                 Picker(Tx.t("imageType"), selection: $model.settings.imageType) {

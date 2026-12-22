@@ -1031,5 +1031,192 @@ MainActor.assumeIsolated {
     check(n.runs == 2 && n.done == 4, "asked again afterwards: it runs again (\(n.runs) runs, \(n.done) answers)")
 }
 
+// MARK: - CedarScan's own driver, with a stand-in for its program: it writes down what it is asked and copies a real TIFF
+do {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cedarscan-own-\(getpid())")
+    try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    // a 60 × 90 image of 16 bits at 1200 ppi
+    let sample = dir.appendingPathComponent("sample.tif")
+    let ctx = CGContext(data: nil, width: 60, height: 90, bitsPerComponent: 16, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    ctx.setFillColor(CGColor(srgbRed: 0.8, green: 0.5, blue: 0.3, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 60, height: 90))
+    let d = CGImageDestinationCreateWithURL(sample as CFURL, "public.tiff" as CFString, 1, nil)!
+    CGImageDestinationAddImage(d, ctx.makeImage()!, [kCGImagePropertyDPIWidth: 1200, kCGImagePropertyDPIHeight: 1200] as CFDictionary)
+    check(CGImageDestinationFinalize(d), "the sample is written")
+
+    /// `does`: what the stand-in does once it has written its arguments down; `$out` is the file it was asked for.
+    func standIn(_ does: String) -> URL {
+        let u = dir.appendingPathComponent("cedar-v100-\(UUID().uuidString)")
+        try! """
+        #!/bin/bash
+        echo "$*" >> '\(dir.path)/asked'
+        out="${@: -1}"
+        \(does)
+        """.write(to: u, atomically: true, encoding: .utf8)
+        try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: u.path)
+        return u
+    }
+    let works = "echo 'progress 0'; echo 'progress 40'; echo 'progress 100'; echo saving; cp '\(sample.path)' \"$out\"; echo \"done 60x90 $out\""
+    func asked() -> [String] {
+        let s = (try? String(contentsOf: dir.appendingPathComponent("asked"), encoding: .utf8)) ?? ""
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent("asked"))
+        return s.split(separator: "\n").map(String.init)
+    }
+    @MainActor final class Box<T> { var r: Result<T, Error>? }
+    @MainActor func wait<T>(_ what: String, _ job: @escaping @MainActor () async throws -> T) -> Result<T, Error> {
+        let b = Box<T>()
+        Task { @MainActor in do { b.r = .success(try await job()) } catch { b.r = .failure(error) } }
+        let limit = Date().addingTimeInterval(20)
+        while b.r == nil && Date() < limit { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        return b.r ?? .failure(ScanError.timeout(what))
+    }
+    func files() -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("scans").path)) ?? []).sorted() }
+
+    MainActor.assumeIsolated {
+        let scans = dir.appendingPathComponent("scans")
+        var s = ScanSettings(source: .rawFilm)
+        s.resolution = 1200
+        s.prefix = "own_"
+        s.rotation = .left
+        let areas = [CGRect(x: 0.5, y: 4.9, width: 2.3, height: 3.5), CGRect(x: 1.302, y: 20, width: 9, height: 9)]
+        final class Seen { var steps: [String] = [] }
+        let seen = Seen()
+        let two = wait("two frames") {
+            try await OwnDriver(program: standIn(works)).scan(areas: areas, settings: s, into: scans) { seen.steps.append("\($0)/\($1) \($2)") }
+        }
+        let a = asked()
+        check(a.count == 2 && a[0].hasPrefix("scan --source film --ppi 1200 --type color48 --area 5.0000,49.0000,23.0000,35.0000 --out "),
+              "the program is asked in millimetres: \(a)")
+        check(a.count == 2 && a[1].contains("--area 13.0200,200.0000,20.0000,44.2845 "), "an area past the edge is cut to the window: \(a)")
+        if case .success(let f) = two {
+            check(f.map(\.url.lastPathComponent) == ["own_0001.tif", "own_0002.tif"] && files() == ["own_0001.tif", "own_0002.tif"],
+                  "named like the others, and nothing else left: \(files())")
+            let src = f.first.flatMap { CGImageSourceCreateWithURL($0.url as CFURL, nil) }
+            let img = src.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+            check(img?.width == 90 && img?.height == 60 && img?.bitsPerComponent == 16, "turned, and still 16 bits")
+        } else { check(false, "two frames: \(two)") }
+        check(seen.steps == ["0/2 0.0", "0/2 0.0", "0/2 0.4", "0/2 1.0", "1/2 0.0", "1/2 0.0", "1/2 0.4", "1/2 1.0", "2/2 0.0"],
+              "how far it is, as it goes: \(seen.steps)")
+
+        s.source = .positiveFilm; s.format = .jpeg; s.imageType = .color24; s.rotation = .none
+        let jpeg = wait("a jpeg") { try await OwnDriver(program: standIn(works)).scan(areas: [areas[0]], settings: s, into: scans) }
+        if case .success(let f) = jpeg, let u = f.first?.url, let src = CGImageSourceCreateWithURL(u as CFURL, nil) {
+            let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+            check(u.lastPathComponent == "own_0003.jpg" && CGImageSourceGetType(src) == "public.jpeg" as CFString, "a real JPEG: \(u.lastPathComponent)")
+            check(p?[kCGImagePropertyDPIWidth] as? Double == 1200, "with its resolution: \(String(describing: p?[kCGImagePropertyDPIWidth]))")
+        } else { check(false, "a jpeg: \(jpeg)") }
+        _ = asked()
+
+        s = ScanSettings(source: .rawFilm)
+        s.resolution = 12800
+        _ = wait("12800") { try await OwnDriver(program: standIn(works)).scan(areas: [areas[0]], settings: s, into: scans) }
+        let big = asked()
+        check(big.first?.contains("--ppi 3200 ") == true, "12800 is enlarged from the optical resolution: \(big)")
+
+        let preview = wait("a preview") { try await OwnDriver(program: standIn(works)).preview(ScanSettings(source: .flatbed)) }
+        if case .success(let i) = preview { check(i.width == 60, "the preview is the program's image") } else { check(false, "a preview: \(preview)") }
+        let whole = asked()
+        check(whole.first?.hasPrefix("scan --source glass --ppi 100 --type color24 --area 0.0000,0.0000,215.9000,297.1800 ") == true, "of the whole glass: \(whole)")
+
+        // how it fails: what the program says reaches the person, and no file is left
+        let before = files()
+        s = ScanSettings(source: .rawFilm)
+        for (does, wants) in [("echo 'bad area' >&2; exit 2", "Invalid settings: bad area"), ("exit 3", "No scanner found"),
+                              ("echo 'lamp' >&2; exit 5", "The scan failed: lamp"), ("touch \"$out\"; kill -9 $$", "stopped (signal 9)")] {
+            let r = wait(does) { try await OwnDriver(program: standIn(does)).scan(areas: [areas[0]], settings: s, into: scans) }
+            if case .failure(let e) = r { check("\(e)".contains(wants), "«\(does)» says «\(wants)»: \(e)") } else { check(false, "«\(does)» fails") }
+        }
+        let missing = wait("no program") { try await OwnDriver(program: dir.appendingPathComponent("none")).scan(areas: [areas[0]], settings: s, into: scans) }
+        if case .failure(let e) = missing { check("\(e)".contains("cannot start"), "without the program it says so: \(e)") } else { check(false, "no program fails") }
+        check(files() == before, "a failed scan leaves no file: \(files())")
+        _ = asked()
+
+        // cancelling: the program gets SIGTERM, the frames after it are not scanned
+        let slow = OwnDriver(program: standIn("trap 'echo cancelled >&2; exit 4' TERM; echo 'progress 1'; for i in $(seq 200); do sleep 0.05; done; cp '\(sample.path)' \"$out\""))
+        let t0 = Date()
+        let stopped = wait("cancelling") {
+            try await slow.scan(areas: areas, settings: s, into: scans) { _, _, f in if f > 0 { slow.cancel() } }
+        }
+        if case .failure(let e) = stopped { check("\(e)".contains("cancelled"), "cancelled: \(e)") } else { check(false, "a cancelled scan fails") }
+        check(Date().timeIntervalSince(t0) < 5 && asked().count == 1 && files() == before, "at once, and nothing more is scanned")
+
+        // the window with it: connect, preview, scan, and back to saying what it cannot do
+        let real = ProcessInfo.processInfo.environment["CEDAR_V100"]
+        setenv("CEDAR_V100", standIn(works).path, 1)
+        let w = AppModel(sources: [.rawFilm, .flatbed, .colorNegative], folder: dir.appendingPathComponent("window"), defaultsPrefix: "own-checks-\(getpid())-")
+        w.keepsSettings = false
+        w.folder = dir.appendingPathComponent("window")
+        w.findOnUSB = { nil }
+        _ = wait("nothing on USB") { await w.setOwnDriver(true) }
+        check(w.usesOwnDriver && w.phase == .notConnected, "with nothing on USB it says so: \(w.phase)")
+        w.findOnUSB = { EpsonModels.all.first { $0.productID != Scanner.v100ProductID } }
+        _ = wait("another Epson") { await w.connect() }
+        check(w.phase == .notConnected, "nor does it take another Epson for a V100")
+        w.findOnUSB = { OwnDriver.model }
+        _ = wait("a V100") { await w.connect() }
+        check(w.phase == .ready && w.scannerName.contains("V100") && w.unit == OwnDriver.unit(for: .rawFilm), "a V100 on USB: ready")
+        _ = asked()
+        _ = wait("the glass") { await w.setSource(.flatbed); w.settings.resolution = 300; await w.runPreview(); await w.runScan() }
+        let q = asked()
+        check(q.count == 2 && q[0].contains("--source glass --ppi 100") && q[1].contains("--source glass --ppi 300 --type color48"), "previewed and scanned with it: \(q)")
+        check(w.phase == .ready && w.lastFiles.count == 1 && FileManager.default.fileExists(atPath: w.lastFiles[0].path), "and the file is there: \(w.message)")
+        _ = wait("a negative") { await w.setSource(.colorNegative); await w.runPreview() }
+        check(asked().isEmpty && w.message == Tx.t("own.inversion") && w.phase == .ready, "a negative to invert is not previewed: \(w.message)")
+        _ = wait("ready again") { await w.connect() }
+        _ = wait("a negative") { await w.runScan() }
+        check(asked().isEmpty && w.message == Tx.t("own.inversion") && w.phase == .ready, "nor scanned: \(w.message)")
+
+        setenv("CEDAR_V100", standIn("trap 'exit 4' TERM; echo 'progress 1'; for i in $(seq 100); do sleep 0.05; done; cp '\(sample.path)' \"$out\"").path, 1)
+        let halted = AppModel(sources: [.flatbed], folder: dir.appendingPathComponent("halted"), defaultsPrefix: "own-checks-\(getpid())-")
+        halted.keepsSettings = false
+        halted.folder = dir.appendingPathComponent("halted")
+        halted.findOnUSB = { OwnDriver.model }
+        let t1 = Date()
+        _ = wait("cancel in the window") {
+            await halted.setOwnDriver(true)
+            let scan = Task { await halted.runScan() }
+            while (halted.progress ?? 0) == 0 && Date().timeIntervalSince(t1) < 4 { try await Task.sleep(nanoseconds: 10_000_000) }
+            halted.cancel()
+            await scan.value
+        }
+        check(halted.phase == .ready && halted.message == Tx.t("cancel") && halted.lastFiles.isEmpty && Date().timeIntervalSince(t1) < 4,
+              "cancelled from the window: \(halted.message)")
+        _ = asked()
+        for r in OwnDriver.Refusal.allCases { check(Tx.t("own." + r.rawValue) != "own." + r.rawValue, "the window can say \(r.rawValue)") }
+        unsetenv("CEDAR_V100")
+        check(AppModel(defaultsPrefix: "own-checks-\(getpid())-").usesOwnDriver == false, "a build without it scans with Epson's")
+        if let real { setenv("CEDAR_V100", real, 1) }
+    }
+
+    // what it cannot do it refuses, instead of doing something else
+    check(OwnDriver.refusal(ScanSettings(source: .rawFilm)) == nil && OwnDriver.refusal(ScanSettings(source: .flatbed)) == nil
+          && OwnDriver.refusal(ScanSettings(source: .positiveFilm)) == nil, "raw film, slides and prints are offered")
+    check(OwnDriver.refusal(ScanSettings(source: .colorNegative)) == .inversion && OwnDriver.refusal(ScanSettings(source: .bwNegative)) == .inversion,
+          "negatives to invert are Epson's")
+    var c = ScanSettings(source: .flatbed); c.corrections.dustRemoval = 1
+    check(OwnDriver.refusal(c) == .corrections, "and so are the corrections")
+    c.corrections = Corrections(); c.imageType = .blackAndWhite
+    check(OwnDriver.refusal(c) == .blackAndWhite, "and black & white")
+    check(OwnDriver.bundled(environment: ["CEDAR_V100": "/bin/ls"])?.path == "/bin/ls" && OwnDriver.bundled(environment: ["CEDAR_V100": "/none"]) == nil,
+          "the program is the one the environment names, if it is there")
+
+    // the real program, when there is one: it takes every area and resolution offered here. It never reaches the scanner:
+    // the folder does not exist, and it looks at that first (6); with an area or a resolution it cannot do, it would say 2
+    if let real = OwnDriver.bundled() {
+        for source in [Source.flatbed, .rawFilm] {
+            let u = OwnDriver.unit(for: source)
+            for ppi in u.resolutions + [u.previewResolution] {
+                // above 600 ppi the scanner takes no more than part of the glass's width
+                let area = ppi <= 600 || source.isFilm ? CGRect(origin: .zero, size: u.areaCM) : CGRect(x: 3, y: 4, width: 7, height: 10)
+                let p = Process(); p.executableURL = real; p.standardError = FileHandle.nullDevice
+                p.arguments = OwnDriver.arguments(source: source, type: .color48, ppi: ppi, areaCM: area, out: URL(fileURLWithPath: "/none/a.tif"))
+                try! p.run(); p.waitUntilExit()
+                check(p.terminationStatus == 6, "the program takes \(source.rawValue) at \(ppi) ppi (it said \(p.terminationStatus))")
+            }
+        }
+    } else { print("own driver: no cedar-v100 here (set CEDAR_V100), its contract was not checked") }
+}
+
 print("CedarScanChecks: \(checks) checks, \(failures) failures")
 exit(failures == 0 ? 0 : 1)

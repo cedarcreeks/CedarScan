@@ -298,3 +298,20 @@ Epson's driver not running yet; every state logged with its second).
 
 The self-test connects twice at once and checks the state after the preview («reconnect», «still_ready»); seen failing with
 the old finder. `OneAtATime` is judged by CedarScanChecks.
+
+## D23 · CedarScan's own driver for the V100, as a program beside the app (22-dec, not released)
+
+`cedar-v100` (Rust) talks to the V100 over USB without Epson's ICA driver. CedarScan runs it as a separate process
+(`OwnDriver`): a failure of the driver does not take the window with it, the picture never goes through the window's
+thread, and cancelling (SIGTERM) leaves the scanner free. A build carries it only when packaged with `CEDAR_V100=path`;
+without it nothing changes and the picker «Driver» does not appear. Epson's driver stays the default.
+
+- It gives the light the sensor sees, in 16 bits, with the same gamma (1.8) and colours as Epson's files. It does not
+  invert negatives, has no 1-bit black & white and none of Epson's adjustments: with those settings it refuses and says
+  so, for the preview too.
+- It opens the scanner for each scan, so CedarScan closes its session with Epson's driver first. Epson's driver still has to
+  be installed: the scanner's firmware is read from it.
+- Checked with a stand-in for the program (what it is asked, its failures, cancelling, the window's own path) and, when
+  `CEDAR_V100` is set, with the real one, which must take every resolution and area offered here.
+- **Not yet used with a scanner.** Before a release: preview and frames on the V100, a strip against Epson's driver, cancelling in the
+  middle, changing driver in the window, and a universal binary.
