@@ -6,6 +6,11 @@ import ImageIO
 import CedarScanUI
 import CedarScanKit
 
+// Everything the checks write, preferences included, goes in here and is removed at the end: they used to leave a folder and a
+// preferences file behind on every run. Not a `defer`: the program ends with `exit`, which skips it.
+let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cedarscan-checks-\(getpid())")
+try! FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+
 var failures = 0, checks = 0
 func check(_ ok: Bool, _ what: @autoclosure () -> String) {
     checks += 1
@@ -665,9 +670,6 @@ func readImage(_ url: URL) -> (CGImage, [CFString: Any])? {
     }
     return (i, (CGImageSourceCopyPropertiesAtIndex(s, 0, nil) as? [CFString: Any]) ?? [:])
 }
-let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("v100checks-\(getpid())")
-try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
-defer { try? FileManager.default.removeItem(at: tmp) }
 for (name, uti, bits, channels, space) in [
     ("rgb16.tiff", "public.tiff", 16, 3, CGColorSpace(name: CGColorSpace.sRGB)!),
     ("gray8.png", "public.png", 8, 1, CGColorSpaceCreateDeviceGray()),
@@ -743,7 +745,7 @@ check(ScanSettings.resolutionChoices(supported: [100, 500, 1000], preferred: [],
       "a driver with nothing on the ladder: its own list")
 // what each step says in the picker, in each language
 do {
-    let d = UserDefaults(suiteName: "cedarscan.checks.labels")!
+    let domain = tmp.appendingPathComponent("labels").path, d = UserDefaults(suiteName: domain)!
     d.set("en", forKey: Tx.languageKey)
     check(Tx.resolutionLabel(2400, film: true, interpolated: false, in: d) == "2400 ppi — 7.7 MP (35 mm)"
           && Tx.resolutionLabel(12800, film: true, interpolated: true, in: d) == "12800 ppi — 219 MP (35 mm), interpolated"
@@ -753,7 +755,7 @@ do {
     check(Tx.resolutionLabel(2400, film: true, interpolated: false, in: d) == "2400 ppp — 7,7 MP (35 mm)"
           && Tx.resolutionLabel(4800, film: true, interpolated: true, in: d) == "4800 ppp — 31 MP (35 mm), interpolada",
           "resolution labels in Spanish: \(Tx.resolutionLabel(2400, film: true, interpolated: false, in: d))")
-    d.removePersistentDomain(forName: "cedarscan.checks.labels")
+    d.removePersistentDomain(forName: domain)
 }
 // what each step gives on a 35 mm frame (36 × 24 mm)
 check(abs(ScanSettings.megapixels35mm(2400) - 7.71) < 0.01 && abs(ScanSettings.megapixels35mm(3200) - 13.71) < 0.01,
@@ -875,7 +877,7 @@ func samples(_ url: URL) -> (CGImage, [Int], [CFString: Any])? {
     }
     return (img, v, props)
 }
-let upDir = FileManager.default.temporaryDirectory.appendingPathComponent("cedarscan-up-\(getpid())")
+let upDir = tmp.appendingPathComponent("up")
 try? FileManager.default.createDirectory(at: upDir, withIntermediateDirectories: true)
 for (name, gray8, factor, ppi) in [("rgb16.tiff", false, 2, 6400), ("gray8.png", true, 4, 12800)] {
     let url = upDir.appendingPathComponent(name)
@@ -908,7 +910,7 @@ for (name, gray8, factor, ppi) in [("rgb16.tiff", false, 2, 6400), ("gray8.png",
 try? FileManager.default.removeItem(at: upDir)
 
 // the app speaks English unless the person chooses Spanish, whatever the Mac's language (the user, 21-dec-2026)
-let langDomain = "cedarscan.checks.language.\(getpid())"
+let langDomain = tmp.appendingPathComponent("language").path
 if let d = UserDefaults(suiteName: langDomain) {
     check(Tx.language(in: d) == .en && Tx.t("resolution", in: d) == "Resolution",
           "English by default, also on a Mac in Spanish: \(Tx.t("resolution", in: d))")
@@ -935,7 +937,7 @@ do {
     check(ScannerHolders.among([("io.github.cedarcreeks.CedarScan", 12), ("com.apple.Safari", 14)], ownPID: 12) == [],
           "this CedarScan alone holds nothing")
 }
-let failDomain = "cedarscan.checks.failure.\(getpid())"
+let failDomain = tmp.appendingPathComponent("failure").path
 if let d = UserDefaults(suiteName: failDomain) {
     let busy47 = ScanError.session("Error Domain=com.apple.ImageCaptureCore Code=-47 \"(null)\"")
     let busy47u = ScanError.session("Error Domain=com.apple.ImageCaptureCore Code=4294967249 \"(null)\"")
@@ -1047,7 +1049,7 @@ MainActor.assumeIsolated {
 
 // MARK: - CedarScan's own driver, with a stand-in for its program: it writes down what it is asked and copies a real TIFF
 do {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cedarscan-own-\(getpid())")
+    let dir = tmp.appendingPathComponent("own")
     try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
     // a 60 × 90 image of 16 bits at 1200 ppi
@@ -1270,4 +1272,5 @@ do {
 }
 
 print("CedarScanChecks: \(checks) checks, \(failures) failures")
+try? FileManager.default.removeItem(at: tmp)
 exit(failures == 0 ? 0 : 1)

@@ -6,6 +6,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 t0=$(date +%s)
+# what the tools leave in the temporary folder (SwiftPM, one per run) goes away with this one
+TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/cedarscan-verify.XXXXXX")"
+export TMPDIR
+trap 'rm -rf "$TMPDIR"' EXIT
 swift build -c release 2>&1 | grep -E "error|warning: |Compiling|Build complete" | grep -v "^\[" | tail -5
 BIN="$(swift build -c release --show-bin-path)"
 if CEDAR_V100="$(bash scripts/driver.sh)"; then
