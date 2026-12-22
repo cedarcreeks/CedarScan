@@ -363,7 +363,8 @@ while before, and gave it back when a session was opened and closed. That error 
 ## D26 · A scanner that goes away in the middle (22-dec, 0.5.3)
 
 Switched off or unplugged halfway through a scan, Epson's driver never answers: ImageCaptureCore only announces that the device was
-removed, and nothing listened to that, so the window would have waited for ever. Now whoever waits is told (`ScanError.lost`), what
+removed, and nothing listened to that, so the window would have waited for ever
+(from the code: the version before was not unplugged). Now whoever waits is told (`ScanError.lost`), what
 the driver had half written is deleted, and the window says that the scanner was switched off or unplugged. When it is back, the
 window connects by itself. CedarScan's own driver ends with an error of its own, so there the USB bus is asked. The same when
 the scanner is switched off with nothing under way (checked without a scanner only).
