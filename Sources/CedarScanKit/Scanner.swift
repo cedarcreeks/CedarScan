@@ -9,11 +9,15 @@ public enum ScanError: Error, CustomStringConvertible {
     /// An Epson scanner on USB, its driver installed, and Image Capture not offering it.
     case hidden(EpsonModel?)
     case notConnected
+    /// It was in use and went away: switched off or unplugged.
+    case lost
     case session(String)
     case unit(String)
     case scan(String)
     case invalid(String)
     case timeout(String)
+    /// CedarScan's driver: more of the glass's width than it takes at that resolution.
+    case tooWide
 
     /// -47: the scanner is busy, most often finishing a scan that was stopped.
     public static func finishingScan(_ s: String) -> Bool { s.contains("Code=4294967249") || s.contains("Code=-47") }
@@ -27,6 +31,7 @@ public enum ScanError: Error, CustomStringConvertible {
             return "The \(m?.name ?? "Epson scanner") is connected and its driver is installed, but macOS does not offer it: "
                 + "another program may have it open. Close it, or switch the scanner off and on."
         case .notConnected: return "No scanner found. Connect the scanner by USB and switch it on."
+        case .lost: return "The scanner was switched off or unplugged."
         case .session(let s):
             // -21345: the driver could not reach the scanner, which is what another program holding it looks like
             if s.contains("-21345") {
@@ -41,6 +46,7 @@ public enum ScanError: Error, CustomStringConvertible {
         case .unit(let s): return "Could not select that part of the scanner: \(s)"
         case .scan(let s): return "The scan failed: \(s)"
         case .invalid(let s): return "Invalid settings: \(s)"
+        case .tooWide: return "CedarScan's driver does not take that width at that resolution: choose a lower one, draw a narrower area, or use Epson's driver."
         case .timeout(let s): return "The scanner did not answer in time (\(s))."
         }
     }
@@ -100,6 +106,10 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
     private var signalSources: [DispatchSourceSignal] = []
     /// The resolutions the driver listed when the last scan started (they can change with the unit's settings).
     public private(set) var lastSupportedResolutions: [Int] = []
+
+    /// The scanner in use went away (or, with no session open, some scanner did); and one came while none was in use.
+    public var onLost: (() -> Void)?
+    public var onFound: (() -> Void)?
 
     private let browser = ICDeviceBrowser()
     private var found: CheckedContinuation<ICScannerDevice?, Never>?
@@ -311,9 +321,16 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
             d.documentName = names[i]
             d.documentUTI = settings.format.uti
             lastFile = nil
-            let url = try await withCheckedThrowingContinuation { (c: CheckedContinuation<URL?, Error>) in
-                scanned = c
-                d.requestScan()
+            let url: URL?
+            do {
+                url = try await withCheckedThrowingContinuation { (c: CheckedContinuation<URL?, Error>) in
+                    scanned = c
+                    d.requestScan()
+                }
+            } catch ScanError.lost {
+                // the name is new in the folder (`FileNames.next`): what carries it is this scan, half made
+                try? FileManager.default.removeItem(at: folder.appendingPathComponent(names[i]).appendingPathExtension(settings.format.fileExtension))
+                throw ScanError.lost
             }
             guard let url else { throw ScanError.scan("the driver did not write a file") }
             try await Self.finishFile(url, factor: factor, ppi: settings.resolution, rotation: settings.rotation)
@@ -358,7 +375,7 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
                 guard b.value == (v != 0) else { throw ScanError.invalid("the driver did not take \(f.humanReadableName ?? f.internalName ?? "a setting")") }
             }
         }
-        // a correction the user asked for that this unit does not have is an error, not a silent no-op
+        // a correction asked for that this unit does not have is an error, not a silent no-op
         if let (k, _) = want.first(where: { $0.value != 0 }) {
             throw ScanError.invalid("this part of the scanner has no \(k) (it offers \((u.vendorFeatures ?? []).compactMap(\.internalName)))")
         }
@@ -371,12 +388,38 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
     }
     public nonisolated func deviceBrowser(_ b: ICDeviceBrowser, didAdd d: ICDevice, moreComing: Bool) {
         MainActor.assumeIsolated {
-            guard let s = d as? ICScannerDevice, let f = found else { return }
+            guard let s = d as? ICScannerDevice else { return }
+            guard let f = found else {
+                if device == nil { onFound?() }
+                return
+            }
             if Self.isEpsonFilm(s) || !moreComing { found = nil; f.resume(returning: s) }
         }
     }
-    public nonisolated func deviceBrowser(_ b: ICDeviceBrowser, didRemove d: ICDevice, moreGoing: Bool) {}
-    public nonisolated func didRemove(_ d: ICDevice) {}
+    public nonisolated func deviceBrowser(_ b: ICDeviceBrowser, didRemove d: ICDevice, moreGoing: Bool) {
+        MainActor.assumeIsolated { gone(d) }
+    }
+    public nonisolated func didRemove(_ d: ICDevice) {
+        MainActor.assumeIsolated { gone(d) }
+    }
+    /// Epson's driver does not answer a scan whose scanner went away: whoever waits for it is told here, or would wait for ever.
+    private func gone(_ d: ICDevice) {
+        guard let mine = device, mine === d else {
+            // with CedarScan's driver no session is open here: whoever listens asks the USB bus
+            if device == nil { onLost?() }
+            return
+        }
+        device = nil
+        firstUnitArrived = false
+        let o = opened, s = selected, v = overview, c = scanned, w = firstUnitWaiters
+        opened = nil; selected = nil; overview = nil; scanned = nil; firstUnitWaiters = []
+        o?.resume(throwing: ScanError.lost)
+        s?.resume(throwing: ScanError.lost)
+        v?.resume(throwing: ScanError.lost)
+        c?.resume(throwing: ScanError.lost)
+        w.forEach { $0.resume() }
+        onLost?()
+    }
     public nonisolated func device(_ d: ICDevice, didOpenSessionWithError e: Error?) {
         MainActor.assumeIsolated {
             guard let c = opened else { return }

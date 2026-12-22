@@ -46,3 +46,20 @@ fn where_it_cannot_be_saved_is_known_before_scanning() {
         assert_eq!(o.status.code(), Some(6), "{}", String::from_utf8_lossy(&o.stderr));
     }
 }
+
+/// The whole width of the glass at 1200 ppi: a right command that this driver does not take. A window that runs the program
+/// tells it from a wrong one by the code.
+#[test]
+fn too_wide_for_the_resolution_has_its_own_code() {
+    let at = |ppi: u32| {
+        cedar_v100(&format!("scan --source glass --ppi {ppi} --type color24 --area 0,0,215.9,297.18 --out /none/a.tif"))
+    };
+    for ppi in [1200, 2400, 3200] {
+        let o = at(ppi);
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(8), "{ppi} ppi: {said}");
+        assert!(said.contains(&format!("{ppi} ppi")) && said.contains("narrower"), "{said}");
+    }
+    // at 600 it does go: what stops it is where it would be saved
+    assert_eq!(at(600).status.code(), Some(6), "{}", String::from_utf8_lossy(&at(600).stderr));
+}

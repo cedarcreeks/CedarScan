@@ -1,9 +1,9 @@
 //! From what the user asks for, in ppi and millimetres, to what the scanner does, and back.
 
 use cedar_v100::ScannerError;
+use cedar_v100::area::{Area, Bits, Resolution, Source};
 use cedar_v100::image::Image;
 use cedar_v100::request::Request;
-use cedar_v100::area::{Bits, Source, Resolution, Area};
 use proptest::prelude::*;
 
 const MM: f64 = 25.4;
@@ -78,12 +78,13 @@ fn what_cannot_be_asked_for_is_said() {
         request(Source::Film, 600, (0.0, 0.0, 0.0, 10.0)),
         request(Source::Film, 600, (0.0, f64::NAN, 10.0, 10.0)),
         request(Source::Glass, 600, (0.0, 0.0, 10.0, f64::INFINITY)),
-        // The whole glass at 2400 hung the scanner.
-        request(Source::Glass, 2400, (0.0, 0.0, 215.9, 10.0)),
     ];
     for p in bad {
         assert!(matches!(p.area(), Err(ScannerError::Unsupported(_))), "{p:?}");
     }
+    // The whole glass at 2400 hung the scanner.
+    let wide = request(Source::Glass, 2400, (0.0, 0.0, 215.9, 10.0));
+    assert!(matches!(wide.area(), Err(ScannerError::TooWide(_))), "{wide:?}");
     assert!(request(Source::Glass, 600, (0.0, 0.0, 215.9, 297.18)).area().is_ok(), "the whole glass");
     assert!(request(Source::Film, 2400, (0.0, 0.0, 33.02, 244.0)).area().is_ok(), "the whole window");
 }

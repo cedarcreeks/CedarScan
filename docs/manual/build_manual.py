@@ -255,6 +255,10 @@ from the source (\texttt{swift build -c release}).
 \item[``No scanner''] Check the USB cable (through a hub is fine) and that the scanner is on, then \ui{Retry}.
 \item[``The scanner is in use by another program''] Close Image Capture, Preview or another CedarScan. If nothing else
   has it, switch the scanner off and on again.
+\item[``The scanner was switched off or unplugged''] Switch it on: the window finds it again by itself, and nothing
+  half scanned is left in the folder. Scan again.
+\item[``At this resolution CedarScan's driver does not take the whole width of the glass''] Choose a lower resolution, draw
+  a narrower area, or go back to Epson's driver.
 \item[``The scanner is busy''] It is most likely finishing a scan that was stopped: it goes on to the end of its pass
   and is free again by itself in 2--4 minutes. Wait, then press \ui{Retry}.
 \item[No frames found] Drag on the preview to draw each frame. Detection has been tried on 35\,mm strips.
@@ -434,6 +438,10 @@ la app desde el código (\texttt{swift build -c release}).
   \ui{Reintentar}.
 \item[«Otro programa está usando el escáner»] Cierra Captura de Imagen, Vista Previa u otro CedarScan. Si no lo tiene
   nadie, apaga y enciende el escáner.
+\item[«El escáner se ha apagado o desconectado»] Enciéndelo: la ventana lo encuentra sola, y en la carpeta no queda nada
+  a medias. Vuelve a escanear.
+\item[«A esta resolución el driver de CedarScan no abarca todo el ancho del cristal»] Elige una menor, dibuja una zona más
+  estrecha o vuelve al driver de Epson.
 \item[«El escáner está ocupado»] Suele estar terminando un escaneo que se paró: sigue hasta el final de su pasada y se
   libera solo en 2--4 minutos. Espera y pulsa \ui{Reintentar}.
 \item[No encuentra fotogramas] Arrastra sobre la vista previa para dibujar cada uno. La detección está probada con tiras

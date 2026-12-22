@@ -313,7 +313,7 @@ impl Area {
         let area = Area { resolution, x, y, width, height, bits };
         let columns = area.columns().len() as u32;
         if columns > TESTED_COLUMNS {
-            return Err(ScannerError::Unsupported(format!(
+            return Err(ScannerError::TooWide(format!(
                 "at {px} ppi an area of {width} pixels is {columns} columns, and no more than {TESTED_COLUMNS} have been tested"
             )));
         }

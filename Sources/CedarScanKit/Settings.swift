@@ -174,8 +174,8 @@ public struct ScanSettings: Codable, Equatable, Sendable {
     }
 
     /// What a resolution picker offers for a unit: the steps of `ladder` the driver accepts or CedarScan enlarges to,
-    /// not the driver's whole list (the V100's has 19 values, 72, 266 and 350 among them; the user asked for fewer that
-    /// make sense, 21-dec). A driver with nothing on the ladder keeps its own list. Before connecting, a short list; a
+    /// not the driver's whole list (the V100's has 19 values, 72, 266 and 350 among them: too many to
+    /// choose from). A driver with nothing on the ladder keeps its own list. Before connecting, a short list; a
     /// saved value off the list stays visible (the scan then says why it cannot use it).
     public static func resolutionChoices(supported: [Int], preferred: [Int], current: Int, optical: Int?, film: Bool) -> [Int] {
         let available = supported.isEmpty ? (preferred.isEmpty ? [300, 600, 1200, 2400, 3200] : preferred) : supported

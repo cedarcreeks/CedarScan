@@ -38,7 +38,7 @@ public enum SelfTest {
         _ = await (once, twice)
         step("reconnect", m.phase == .ready, ["phase": "\(m.phase)", "seconds": Date().timeIntervalSince(begun)])
         guard m.phase == .ready else { return finish(report, steps, false) }
-        // The window's thread, watched from another one (21-dec, the user: «it lags»): first it has to see a stall made on
+        // The window's thread, watched from another one (it lagged, 21-dec): first it has to see a stall made on
         // purpose, or its readings say nothing; then the worst wait of each stretch, captures left out.
         let stall = MainStall()
         defer { stall.stop() }

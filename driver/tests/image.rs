@@ -2,8 +2,8 @@
 //! not public.
 
 use cedar_v100::ScannerError;
-use cedar_v100::image::{STATUS, Image, Lines};
-use cedar_v100::area::{Bits, Source, Resolution, Area};
+use cedar_v100::area::{Area, Bits, Resolution, Source};
+use cedar_v100::image::{Image, Lines, STATUS};
 use proptest::prelude::*;
 
 /// The value the scanner sends for a line, a pixel and a colour: it tells the place of the original it comes from.

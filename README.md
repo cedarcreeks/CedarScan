@@ -91,14 +91,15 @@ You need a Mac with macOS 13 Ventura or later (Apple Silicon or Intel) and an Ep
 - **English or Spanish**, from the menu in the window (English by default).
 - **Command line**: `cedarscan-cli` (`info`, `preview`, `scan`, `detect`, `stats`) for scripts.
 - **For developers**: `CedarScanKit` (the scanner session, frame detection, Epson's settings) and `CedarScanUI` (the whole
-  window as a SwiftUI view) are Swift packages; [CedarLabs](https://github.com/cedarcreeks) uses them.
+  window as a SwiftUI view) are Swift packages; [CedarLabs](https://github.com/cedarcreeks/CedarLabs) uses them.
 
 ## Tested
 
 Epson Perfection V100 Photo, macOS 27.3, Apple Silicon, 35 mm colour negative: `bash scripts/end_to_end.sh` finds the
 scanner and the six frames, scans a frame at 600 ppi and 48 bits, checks that Epson's corrections reach the driver,
 scans the same square at 3200, 6400 and 12800 ppi and runs the app's self-test, which also takes a frame with
-CedarScan's own driver and compares it with Epson's. `bash scripts/verify.sh` runs 2,300 checks and the driver's 50 tests
+CedarScan's own driver and compares it with Epson's. `bash scripts/power_off.sh` asks somebody to unplug the scanner halfway
+through a scan and to plug it in again. `bash scripts/verify.sh` runs 2,300 checks and the driver's 51 tests
 without a scanner, among them frame detection on synthetic strips and on a real one (`fixtures/`); the installer
 runs them again on its Apple Silicon build and, under Rosetta, on its Intel build. Not tried yet: the slide holder,
 macOS 13–26, scanning from an Intel Mac, and other scanners.

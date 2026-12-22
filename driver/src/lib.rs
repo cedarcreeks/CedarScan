@@ -36,6 +36,8 @@ pub enum ScannerError {
     Transport(String),
     Cancelled,
     Unsupported(String),
+    /// More of the glass's width than has been tested at that resolution: narrower, or a lower one, does go.
+    TooWide(String),
     /// What was scanned could not be saved.
     File(String),
 }

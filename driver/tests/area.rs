@@ -2,8 +2,8 @@
 //! not public.
 
 use cedar_v100::ScannerError;
+use cedar_v100::area::{Area, Bits, Move, Resolution, Source};
 use cedar_v100::exposure::Sensor;
-use cedar_v100::area::{Bits, Source, Move, Resolution, Area};
 use proptest::prelude::*;
 
 /// The ramps of a `1e 01`, and its speed.
@@ -113,7 +113,7 @@ fn a_table_larger_than_the_tested_ones_is_not_sent() {
             (Resolution::C1200, 6912, 9216, 6913),
         ] {
             assert_eq!(z(r, fits, bits).unwrap().columns().len(), columns, "{r:?}");
-            let Err(ScannerError::Unsupported(what)) = z(r, too_wide, bits) else { panic!("{r:?} with {too_wide}") };
+            let Err(ScannerError::TooWide(what)) = z(r, too_wide, bits) else { panic!("{r:?} with {too_wide}") };
             assert!(what.contains("columns"), "{what}");
         }
         assert!(z(Resolution::C600, 5100, bits).is_ok(), "at 600 the whole glass fits");

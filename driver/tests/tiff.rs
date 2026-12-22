@@ -4,9 +4,9 @@ use std::fs::{self, File};
 use std::path::PathBuf;
 
 use cedar_v100::ScannerError;
-use cedar_v100::tiff::{Format, GRAY_PROFILE, RGB_PROFILE, write};
-use cedar_v100::image::Image;
 use cedar_v100::area::{Bits, Source};
+use cedar_v100::image::Image;
+use cedar_v100::tiff::{Format, GRAY_PROFILE, RGB_PROFILE, write};
 use proptest::prelude::*;
 use tiff::decoder::{Decoder, DecodingResult};
 use tiff::tags::Tag;
@@ -93,10 +93,7 @@ fn if_it_cannot_be_written_it_says_so_and_leaves_nothing() {
 fn an_8_bit_image_is_not_saved() {
     // Scanning and developing are 16-bit: none gets here with 8.
     let i = Image { bits: Bits::Eight, ..image(1, vec![1, 2, 3]) };
-    assert!(matches!(
-        write(&i, 300, FORMATS[1], &folder("eight").join("a.tif")),
-        Err(ScannerError::Unsupported(_))
-    ));
+    assert!(matches!(write(&i, 300, FORMATS[1], &folder("eight").join("a.tif")), Err(ScannerError::Unsupported(_))));
 }
 
 proptest! {

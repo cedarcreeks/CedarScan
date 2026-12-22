@@ -509,7 +509,7 @@ do {
     check(holderOK == 10, "a holder band in the crop is left out of the stretch and shown black, on \(holderOK) of 10")
 }
 
-// the same on the user's real strip in colour (raw preview of 21-dec, fixtures/): frame 1's crop holds 15 rows of holder
+// the same on a real strip in colour (raw preview of 21-dec, fixtures/): frame 1's crop holds 15 rows of holder
 // (preview rows 108–122, measured), and with them in the stretch each channel's 99th percentile on the film was 49–75
 // and the holder rows came out at 163 on average; with them out, 209–227 and 0. The thresholds sit in that gap.
 let colourFixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -720,14 +720,13 @@ check((try? JSONDecoder().decode(ScanSettings.self, from: JSONEncoder().encode(n
 
 // the resolution picker offers a ladder that makes sense for the original, not every value the driver accepts: the
 // V100's driver reports 19 resolutions for each unit (measured on 21-dec-2026), among them 72, 96, 266, 350 or 720,
-// which a person scanning film has no use for (the user, 21-dec: «no quiero que el selector de resoluciones sea tan
-// continuo»). Before 0.4.0 this check asked for the driver's whole list, the fix for a picker that showed only one.
+// which a person scanning film has no use for. Before 0.4.0 this check asked for the driver's whole list, the fix for a picker that showed only one.
 let v100Resolutions = [50, 72, 96, 150, 200, 240, 266, 300, 350, 360, 400, 600, 720, 800, 1200, 1600, 2400, 3200, 4800]
 let choices = ScanSettings.resolutionChoices(supported: v100Resolutions, preferred: [], current: 2400, optical: 3200, film: true)
 check(choices == [300, 600, 1200, 2400, 3200, 4800, 6400, 9600, 12800],
       "film on the V100: 300 to its optical 3200 ppi, doubling, then 4800–12800: \(choices)")
-// the window, after a preview: the driver then lists every resolution from 50 to 9600, one by one (the user saw the
-// picker step 50, 51, 52…, 21-dec)
+// the window, after a preview: the driver then lists every resolution from 50 to 9600, one by one (the
+// picker stepped 50, 51, 52…, 21-dec)
 let afterPreview = ScanSettings.resolutionChoices(supported: Array(50...9600), preferred: [], current: 2400, optical: 3200, film: true)
 check(afterPreview == [300, 600, 1200, 2400, 3200, 4800, 6400, 9600, 12800],
       "with the driver's every-value list the picker still offers the ladder: \(afterPreview.count) values")
@@ -909,7 +908,7 @@ for (name, gray8, factor, ppi) in [("rgb16.tiff", false, 2, 6400), ("gray8.png",
 }
 try? FileManager.default.removeItem(at: upDir)
 
-// the app speaks English unless the person chooses Spanish, whatever the Mac's language (the user, 21-dec-2026)
+// the app speaks English unless the person chooses Spanish, whatever the Mac's language
 let langDomain = tmp.appendingPathComponent("language").path
 if let d = UserDefaults(suiteName: langDomain) {
     check(Tx.language(in: d) == .en && Tx.t("resolution", in: d) == "Resolution",
@@ -923,7 +922,7 @@ if let d = UserDefaults(suiteName: langDomain) {
 check(Set(Tx.en.keys) == Set(Tx.es.keys),
       "every text exists in both languages: only English \(Set(Tx.en.keys).subtracting(Tx.es.keys).sorted()), only Spanish \(Set(Tx.es.keys).subtracting(Tx.en.keys).sorted())")
 
-// MARK: - The scanner open in another program (21-dec: the user saw «no scanner» while CedarLabs had it)
+// MARK: - The scanner open in another program (21-dec: «no scanner» while CedarLabs had it)
 
 // Measured on the V100 (21-dec): with the scanner open in another app or in the command line, Image Capture still offers
 // it and opening it fails with -47, the same code as a scanner finishing a stopped scan; the app said only the latter.
@@ -966,6 +965,9 @@ if let d = UserDefaults(suiteName: failDomain) {
     f = AppModel.failure(ScanError.notConnected, holders: ["com.apple.Preview"], in: d)
     check(f.phase == .notConnected && f.message == "No scanner. Connect it by USB and switch it on.",
           "nothing on USB is still «no scanner»: \(f.message)")
+    f = AppModel.failure(ScanError.lost, holders: [], in: d)
+    check(f.phase == .notConnected && f.message == "The scanner was switched off or unplugged. Switch it on and this window will find it again.",
+          "gone in the middle: \(f.message)")
     f = AppModel.failure(ScanError.driverMissing(v100), holders: [], in: d)
     check(f.phase == .noDriver, "an Epson without its driver is still «no driver»: \(f.phase)")
     check(AppModel.blockedReason(phase: .ready, hasUnit: true, in: d) == nil, "ready: nothing stops a scan")
@@ -1225,6 +1227,40 @@ do {
         }
         check(halted.phase == .ready && halted.message == Tx.t("cancel") && halted.lastFiles.isEmpty && Date().timeIntervalSince(t1) < 4,
               "cancelled from the window: \(halted.message)")
+        _ = asked()
+        // too wide for that resolution: the window says what to do, in its language, and not what the program said
+        setenv("CEDAR_V100", standIn("echo 'at 1200 ppi an area of 10200 pixels is 13824 columns' >&2; exit 8").path, 1)
+        let wideGlass = AppModel(sources: [.flatbed], folder: dir.appendingPathComponent("off"), defaultsPrefix: "own-checks-\(getpid())-")
+        wideGlass.keepsSettings = false
+        wideGlass.folder = dir.appendingPathComponent("off")
+        wideGlass.findOnUSB = { OwnDriver.model }
+        _ = wait("too wide") { await wideGlass.setOwnDriver(true); await wideGlass.runScan() }
+        check(wideGlass.phase == .ready && wideGlass.message == Tx.t("own.tooWide") && Tx.t("own.tooWide") != "own.tooWide", "too wide: \(wideGlass.message)")
+
+        // the scanner switched off halfway: the window says so, keeps no file, and goes on by itself when it is back (D26)
+        setenv("CEDAR_V100", standIn("echo 'progress 1'; sleep 0.3; touch \"$out\"; echo 'the device is gone' >&2; exit 6").path, 1)
+        let off = AppModel(sources: [.flatbed], folder: dir.appendingPathComponent("off"), defaultsPrefix: "own-checks-\(getpid())-")
+        off.keepsSettings = false
+        off.folder = dir.appendingPathComponent("off")
+        off.findOnUSB = { OwnDriver.model }
+        _ = wait("switched off") {
+            await off.setOwnDriver(true)
+            let scan = Task { await off.runScan() }
+            while (off.progress ?? 0) == 0 { try await Task.sleep(nanoseconds: 5_000_000) }
+            off.findOnUSB = { nil }
+            await scan.value
+        }
+        check(off.phase == .notConnected && off.message == Tx.t("lost"), "switched off halfway, it says so: \(off.phase) \(off.message)")
+        check(((try? FileManager.default.contentsOfDirectory(atPath: off.folder.path)) ?? []).isEmpty, "and leaves no file")
+        off.findOnUSB = { OwnDriver.model }
+        off.scanner.onFound?()
+        _ = wait("back on") { while off.phase != .ready { try await Task.sleep(nanoseconds: 5_000_000) } }
+        check(off.phase == .ready, "switched on again, it is ready without touching anything: \(off.phase)")
+        off.scanner.onLost?()
+        check(off.phase == .ready, "another scanner gone, with this one on USB: nothing to say: \(off.phase)")
+        off.findOnUSB = { nil }
+        off.scanner.onLost?()
+        check(off.phase == .notConnected && off.message == Tx.t("lost"), "switched off while idle, it says so too: \(off.phase)")
         _ = asked()
         for r in OwnDriver.Refusal.allCases { check(Tx.t("own." + r.rawValue) != "own." + r.rawValue, "the window can say \(r.rawValue)") }
         unsetenv("CEDAR_V100")

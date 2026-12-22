@@ -2,7 +2,7 @@
 //!
 //! On standard output, a line per step: `progress 0` to `progress 100`, `saving` and `done 1101x1656 /path`. On SIGTERM or
 //! Ctrl-C it leaves the scanner free and exits with 4. The other codes: 2, the command is wrong; 3, there is no scanner; 5, the
-//! scanner or USB; 6, the file; 7, another program has the scanner.
+//! scanner or USB; 6, the file; 7, another program has the scanner; 8, that width is more than has been tested at that resolution.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -81,15 +81,19 @@ fn parse_scan(args: &[String]) -> std::result::Result<Job, String> {
     };
     // Always at 16 bits: the 8 are rounded after the gamma, where it does not show.
     let request = Request { source, ppi, bits: Bits::Sixteen, area_mm: (x, y, width, height) };
-    request.area().map_err(|e| {
-        let (w, h) = source.inches();
-        format!(
-            "the V100 cannot scan that area at {ppi} ppi ({e:?}). Its window is {:.1} x {:.1} mm, up to {} ppi",
-            w * 25.4,
-            h * 25.4,
-            if source == Source::Film { 6400 } else { 3200 },
-        )
-    })?;
+    match request.area() {
+        // not a wrong command: `run_scan` says it, with its own code
+        Ok(_) | Err(ScannerError::TooWide(_)) => {}
+        Err(e) => {
+            let (w, h) = source.inches();
+            return Err(format!(
+                "the V100 cannot scan that area at {ppi} ppi ({e:?}). Its window is {:.1} x {:.1} mm, up to {} ppi",
+                w * 25.4,
+                h * 25.4,
+                if source == Source::Film { 6400 } else { 3200 },
+            ));
+        }
+    }
     Ok(Job { request, format: Format { color, bits }, path: PathBuf::from(value(4)?) })
 }
 
@@ -105,6 +109,13 @@ fn can_be_saved(path: &Path) -> Result<()> {
 }
 
 fn run_scan(e: &Job) -> Result<()> {
+    // the area is read at one of the scanner's own resolutions, which may not be the one asked for: the message names both
+    let area = e.request.area().map_err(|why| match why {
+        ScannerError::TooWide(w) => {
+            ScannerError::TooWide(format!("{} ppi is too many for that width ({w})", e.request.ppi))
+        }
+        why => why,
+    })?;
     can_be_saved(&e.path)?;
     listen_for_signals();
     let mut v100 = V100::new(UsbMac::v100()?);
@@ -116,7 +127,7 @@ fn run_scan(e: &Job) -> Result<()> {
             println!("progress {percent}");
         }
     };
-    let scanned = v100.scan(&e.request.area()?, &Curves::straight(), &mut progress, &CANCEL)?;
+    let scanned = v100.scan(&area, &Curves::straight(), &mut progress, &CANCEL)?;
     println!("saving");
     // The curve first and the reduction after, as with Epson, where the scanner applies the curve: the other way round, noise
     // lightens the blacks.
@@ -155,6 +166,7 @@ fn main() -> ExitCode {
         ScannerError::Cancelled => (4, "cancelled".into()),
         ScannerError::File(e) => (6, e),
         ScannerError::InUse => (7, "another program has the scanner open (Image Capture, Preview, a scan with Epson's driver): close it, and try again".into()),
+        ScannerError::TooWide(e) => (8, format!("{e}: ask for a narrower area or fewer ppi")),
         e => (5, format!("the scanner failed: {e:?}")),
     };
     eprintln!("{what}");

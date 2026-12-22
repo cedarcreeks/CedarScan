@@ -87,6 +87,14 @@ public final class AppModel: ObservableObject {
         crop = d.string(forKey: defaultsPrefix + "frameCrop").flatMap(FrameCrop.init(rawValue:)) ?? .bordered
         look = PositivePreview.Look.default(for: settings.source)
         usesOwnDriver = ownDriver != nil && d.bool(forKey: defaultsPrefix + "ownDriver")
+        scanner.onLost = { [weak self] in self?.scannerLost() }
+        scanner.onFound = { [weak self] in
+            guard let self else { return }
+            switch phase {
+            case .notConnected, .noDriver, .failed: Task { await self.connect() }
+            case .searching, .ready, .busy: break
+            }
+        }
         // its program would go on scanning for nobody
         quitting = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [ownDriver] _ in
             MainActor.assumeIsolated { ownDriver?.cancel() }
@@ -171,6 +179,29 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    /// Gone with nothing under way. A preview or a scan ends by itself, and says it (`stopped`).
+    private func scannerLost() {
+        guard phase == .ready, !usesOwnDriver || findOnUSB() == nil else { return }
+        unit = nil
+        phase = .notConnected
+        message = Tx.t("lost")
+    }
+
+    /// What the window says when a preview or a scan ends in an error.
+    private func stopped(by error: Error) {
+        let lost = if case ScanError.lost = error { true } else { false }
+        // CedarScan's driver tells its own error: whether the scanner is still there is asked to the bus
+        if lost || (usesOwnDriver && findOnUSB() == nil) {
+            unit = nil
+            phase = .notConnected
+            message = Tx.t("lost")
+        } else if case ScanError.tooWide = error {
+            message = Tx.t("own.tooWide")
+        } else {
+            message = String(describing: error)
+        }
+    }
+
     private func select(_ s: Source) async throws -> UnitInfo {
         usesOwnDriver ? OwnDriver.unit(for: s) : try await scanner.select(s)
     }
@@ -199,6 +230,7 @@ public final class AppModel: ObservableObject {
         switch e {
         case .driverMissing: return (.noDriver, Tx.t("noDriver", in: d))
         case .notConnected: return (.notConnected, Tx.t("notConnected", in: d))
+        case .lost: return (.notConnected, Tx.t("lost", in: d))
         case .hidden(let m):
             let s = String(format: Tx.t("hidden", in: d), m?.name ?? Tx.t("epsonScanner", in: d))
             return (.failed(s), s)
@@ -263,7 +295,7 @@ public final class AppModel: ObservableObject {
                 message = Tx.t("hint.flatbed")
             }
         } catch {
-            message = String(describing: error)
+            stopped(by: error)
         }
     }
 
@@ -385,7 +417,7 @@ public final class AppModel: ObservableObject {
             message = String(format: Tx.t("scanned"), files.count, "\(secs / 60) min \(secs % 60) s")
             if let onScanned, let m = try await onScanned(files, settings) { message = m }
         } catch {
-            message = cancelled ? Tx.t("cancel") : String(describing: error)
+            if cancelled { message = Tx.t("cancel") } else { stopped(by: error) }
         }
     }
 

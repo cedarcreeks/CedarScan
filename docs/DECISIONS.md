@@ -77,7 +77,7 @@ line. The app's self-test checks that hook; with the call removed, it fails.
 
 The app was V100Scan until 0.3.0. From 0.4.0 it is **CedarScan**, made by CedarLabs and signed with its brand: the
 CedarLabs fish, half scanned, as the icon: ivory on charcoal, solid on one side of a line of light and in scan lines on the
-other, so it is its own app in the Dock and not CedarLabs' icon again (the user asked for an icon of its own); cedar
+other, so it is its own app in the Dock and not CedarLabs' icon again; cedar
 (#92552F) as the accent, and *by CedarLabs* in the About panel. The icon and the symbol come from CedarLabs' brand
 generator (`brand/generar.swift --cedarscan`), the one source of that geometry. The README shows the symbol but no
 lettered logo: the brand's typeface is still the system's, which cannot be used for a published logo. The scanner layer
@@ -112,14 +112,14 @@ the last resolution as an outside witness. A first version of this decision said
 
 Up to 0.3.0 the language followed the Mac's. Now English unless the person picks Spanish in the window's language menu
 (kept in the defaults as `CedarScanLanguage`), whatever the Mac's language: CedarScan is published for anyone with an
-Epson scanner, and English is the common ground; the user asked for it. An app that embeds the window (CedarLabs)
+Epson scanner, and English is the common ground. An app that embeds the window (CedarLabs)
 registers its own default for that key. A check with the old rule failed on a Mac in Spanish.
 
 ## D11 · Every scanner of Epson's ICA driver, not only the V100 (21-dec-2026)
 
 CedarScan never needed the V100 in particular: it talks to Epson's ICA driver through ImageCaptureCore, and that driver
-(5.8.23) lists 226 models, 48 of them with a film unit (`ModelInfo.plist`: USB id, name, units). The user asked for
-anyone with a compatible scanner to be able to use it. `scripts/epson_models.py` reads that list from the installed
+(5.8.23) lists 226 models, 48 of them with a film unit (`ModelInfo.plist`: USB id, name, units). Anyone
+with a compatible scanner should be able to use it. `scripts/epson_models.py` reads that list from the installed
 driver and writes the app's table (`EpsonModels.swift`), `docs/SCANNERS.md` and the README's list, so the three cannot
 disagree. The app prefers an Epson film scanner when several are connected, names the model it found without its driver,
 links to Epson's support home for any model but the V100 (each model's page offers the same driver), and says nothing
@@ -132,7 +132,7 @@ says so for each model, and a report adds it.
 
 A self-test cut by its time limit (SIGTERM, which a program without a handler dies of at once) left Epson's driver
 scanning for nobody; stopping the driver did not help, and the scanner refused every program (ImageCaptureCore
-`-21345`) until it was switched off and on. Earlier the same day the user opened the app while a test held the scanner
+`-21345`) until it was switched off and on. Earlier the same day the app was opened while a test held the scanner
 and it found nothing. Now the app and the command line, on SIGTERM or SIGINT, cancel the scan and close the session
 before exiting (`Scanner.closeOnTermination`); quitting the app does the same. `end_to_end.sh` gives every step a time
 limit that ends with SIGTERM first. And `-21345` says what it usually is: another program has the scanner; close it, or
@@ -190,7 +190,7 @@ nobody has sent a preview of one. Slides and medium format are not detected: dra
 
 ## D16 · The chosen frame, large and positive (21-dec)
 
-The user, 21-dec: the strip as it is, negative, and the chosen frame larger and positive, to decide which to scan.
+The strip as it is, negative, and the chosen frame larger and positive, to decide which to scan.
 Clicking a frame on the strip shows it below; its box puts it in or out of the scan. The positive comes from the preview
 already taken, not from a second preview in the driver's colour-negative mode (45 s more, and the frames and the scans
 use the preview of the chosen mode): per channel, the density over the film base (the brightest 3 % of the film,
@@ -200,7 +200,7 @@ choosing, and the window says so: the stretch is per frame, so the balance may d
 
 Checked on 20 synthetic negatives (each channel correlates 0.98 or more with the scene; a grey scene stays grey, 12/255
 at the 99th percentile) and on the film base of a synthetic strip with holder and open light. The synthetic density was
-first twice the real one (k = 1.6; frame 2 of the user's strip reaches 0.52–0.75 at the 99th percentile, raw and in
+first twice the real one (k = 1.6; frame 2 of a real strip reaches 0.52–0.75 at the 99th percentile, raw and in
 Epson's colour-negative mode) and left the blue channel 2–3 levels of 8 bits; it is 0.8 now. A first version left out
 dark pixels as holder and failed (correlation 0.91): a negative's densest highlights are as dark as a holder, and the
 bordered frame holds film only. On the real strip, frames 2 and 4 from the raw preview and frame 2 from Epson's
@@ -218,9 +218,9 @@ none held; it now records the range and leaves the judging to the fixture.
 
 ## D19 · Say who has the scanner, and never fail in silence (21-dec, 0.4.1)
 
-The user, 21-dec: «dice que no hay escáner aunque se está usando». Measured on the V100 with the scanner held by the
+The window said there was no scanner while it was in use. Measured on the V100 with the scanner held by the
 command line and by a second CedarScan: Image Capture still offers it, and opening it fails with -47, the code a scanner
-finishing a stopped scan also gives, so the app said only that («finishing a scan that was stopped»). The user's exact
+finishing a stopped scan also gives, so the app said only that («finishing a scan that was stopped»). That exact
 «No scanner» was not reproduced. Now, with -47 or -21345, the window names the running apps that may hold a scanner
 (Image Capture, Preview, CedarLabs, another CedarScan: `ScannerHolders`, from `NSWorkspace`, this process left out), and
 with none it names both causes. An Epson seen on USB with its driver installed but not offered is `ScanError.hidden`,
@@ -231,7 +231,7 @@ the self-test's held scanner said «The scanner is open in another CedarScan…�
 
 ## D20 · The window's thread (21-dec, 0.4.1)
 
-The user, 21-dec: «se pilla un poco, va con lag». The bar, written before measuring: no stall over 100 ms. `MainStall`
+The window lagged. The bar, written before measuring: no stall over 100 ms. `MainStall`
 asks the window's thread every 20 ms from another one, and proves each run that it sees a 300 ms stall made on purpose.
 
 Cause: turning and enlarging the scanned file ran on the window's thread. Turning a frame at 3200 ppi stopped the window
@@ -257,7 +257,7 @@ people who ran the self-test were affected.
 
 ## D18 · An installer anyone can use (21-dec)
 
-The user, 21-dec: anyone who does not know much should be able to download an installer from GitHub, with the
+Anyone who does not know much should be able to download an installer from GitHub, with the
 installation explained in the README. `scripts/make_installer.sh` builds `CedarScan.dmg` (the app and a link to
 Applications: open it, drag, done) and `CedarScan.zip`, with one executable for Apple Silicon and Intel: many who still
 have a V100 have an Intel Mac, and Epson's driver is universal. Before packing it runs the checks of each slice (the
@@ -267,14 +267,14 @@ the self-test on the V100 both natively and with its Intel slice under Rosetta.
 
 It is signed ad hoc, not with an Apple Developer ID, so Gatekeeper rejects it (`spctl`: rejected) and macOS stops it the
 first time; the README and the manual explain how to open it anyway (Privacy & Security → Open Anyway). Signing and
-notarizing would take an Apple developer account (99 $ a year), which is the user's to decide.
+notarizing would take an Apple developer account (99 $ a year).
 
 
 ## D17 · A resolution ladder, not every value (21-dec)
 
 The V100's driver reports 19 resolutions for a unit (50, 72, 96, 150, 200, 240, 266, 300, 350, 360, 400, 600, 720,
 800, 1200, 1600, 2400, 3200, 4800) and every value from 50 to 9600 while scanning; after a preview the picker stepped
-50, 51, 52… (the user, 21-dec: «no quiero que el selector de resoluciones sea tan continuo, quiero que tenga sentido»).
+50, 51, 52…, one by one.
 The picker now offers a ladder: for film 300, 600, 1200, 2400, 3200 ppi, each step about double the pixels of the one
 before, with the megapixels of a 35 mm frame; for prints and documents from 150 ppi; then, below a divider and marked
 interpolated, the steps above the optical resolution (4800, 6400, 9600, 12800). Only steps the driver accepts or
@@ -289,7 +289,7 @@ Epson's driver not running yet; every state logged with its second).
 
 1. **Image Capture announces a scanner once.** Asked again, `Scanner.find` waited for an announcement that never came and
    after 8 s said «No scanner found», with the scanner there and even open. So «Try again» never worked after «the scanner is
-   open in another program»: very likely the user's «dice que no hay escáner aunque se está usando», which D19 could not
+   open in another program»: very likely the «no scanner» that D19 could not
    reproduce. It now takes the one Image Capture already lists. Measured on the V100 before and after: not connected in
    8.3 s; ready at once.
 2. **Two connections at once.** The second replaced the first's wait and, when its time was up, put the window in «not
@@ -322,7 +322,7 @@ appear; nor does it with another scanner, or on a Mac the program was not built 
 
 ## D24 · The driver's source here, inside the download, and four faults on the way (22-dec, 0.5.0)
 
-The author asked for the driver to be public and to come with the program. `driver/` is the only copy of its source, a crate
+The driver is public and comes with the program. `driver/` is the only copy of its source, a crate
 of its own; CedarLabs uses it from here and keeps the USB recordings, which carry Epson's firmware, and the tests that replay
 them. `scripts/driver.sh` builds it, `package.sh` puts it in the app when Rust is installed, and the installer requires
 it. The program carries no path of whoever built it.
@@ -351,7 +351,7 @@ with Epson's driver, and does not offer it (`OwnDriver.runs`). **Since 0.5.1 it 
 
 ## D25 · The driver for Intel Macs too, and a scanner that is taken (22-dec, 0.5.1)
 
-The author let Rust's component for Intel be downloaded, so the driver in the app is now for both (`lipo`: x86_64 and arm64), 700 kB
+With Rust's component for Intel, the driver in the app is now for both (`lipo`: x86_64 and arm64), 700 kB
 more. Checked without an Intel Mac, under Rosetta: its 50 tests, and the V100 itself. The same piece of film at 600 ppi and 48 bits,
 four times in the order arm, Intel, Intel, arm: the means of each channel differ by at most 0.10 levels of 255 between the two
 builds, and by 0.10 between two passes of the same one. Not tried on a real Intel Mac.
@@ -359,3 +359,19 @@ builds, and by 0.10 between two passes of the same one. Not tried on a real Inte
 On the way, the first scan failed with «Failed to create IOUSBHostInterface»: Epson's driver process had kept the scanner since a
 while before, and gave it back when a session was opened and closed. That error (0xe00002c9, 6 of 6 while Epson's driver previews) is now
 `InUse`, and the program says that another one has the scanner instead of repeating what macOS says.
+
+## D26 · A scanner that goes away in the middle (22-dec, 0.5.3)
+
+Switched off or unplugged halfway through a scan, Epson's driver never answers: ImageCaptureCore only announces that the device was
+removed, and nothing listened to that, so the window would have waited for ever. Now whoever waits is told (`ScanError.lost`), what
+the driver had half written is deleted, and the window says that the scanner was switched off or unplugged. When it is back, the
+window connects by itself. CedarScan's own driver ends with an error of its own, so there the USB bus is asked. The same when
+the scanner is switched off with nothing under way (checked without a scanner only).
+
+`scripts/power_off.sh` (a person at the plug, told aloud when) on the V100, with Epson's driver at 1200 ppi: said at once, no file
+left, ready by itself 5 s after it was plugged in again, and it scanned. With ours at 600 ppi: said at once, no file left, ready by
+itself; the scan afterwards was made with the driver's program, 13 s after the test, because the test asked for 75 ppi, which this
+driver does not have (corrected). The means of the two scans of the bare glass are within 1.5 levels of 255.
+
+Found on the way: the whole width of the glass at 1200 ppi is more than our driver takes, and the window showed what the program said
+to a developer. It has its own exit code now (8) and the window says what to do.

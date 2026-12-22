@@ -187,6 +187,7 @@ public final class OwnDriver {
         case 0: return
         case 2: throw ScanError.invalid(why)
         case 3: throw ScanError.notConnected
+        case 8: throw ScanError.tooWide
         default: throw ScanError.scan(why)
         }
     }
