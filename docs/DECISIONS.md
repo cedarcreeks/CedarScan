@@ -306,12 +306,14 @@ the old finder. `OneAtATime` is judged by CedarScanChecks.
 thread, and cancelling (SIGTERM) leaves the scanner free. A build carries it only when packaged with `CEDAR_V100=path`;
 without it nothing changes and the picker «Driver» does not appear. Epson's driver stays the default.
 
-- It gives the light the sensor sees, in 16 bits, with the same gamma (1.8) and colours as Epson's files. It does not
+- It gives the light the sensor sees, in 16 bits, with the gamma of Epson's files (1.8) and the colour mix of its Windows driver; its
+  Mac driver mixes the channels differently, so colours are close, not equal. It does not
   invert negatives, has no 1-bit black & white and none of Epson's adjustments: with those settings it refuses and says
   so, for the preview too.
 - It opens the scanner for each scan, so CedarScan closes its session with Epson's driver first. Epson's driver still has to
   be installed: the scanner's firmware is read from it.
 - Checked with a stand-in for the program (what it is asked, its failures, cancelling, the window's own path) and, when
   `CEDAR_V100` is set, with the real one, which must take every resolution and area offered here.
-- **Not yet used with a scanner.** Before a release: preview and frames on the V100, a strip against Epson's driver, cancelling in the
-  middle, changing driver in the window, and a universal binary.
+- **Used with a V100** (22-dec, through `cedarscan-cli --driver own`): the same six frames as with Epson's driver, the preview in the same
+  place to the pixel (300 ppi), and frame 2 at 2400 ppi. The program alone: cancelling half way leaves no file and the next scan works.
+  Before a release: changing driver in the window, and a universal binary.
