@@ -48,6 +48,8 @@ public final class AppModel: ObservableObject {
     let ownDriver = OwnDriver.bundled().map(OwnDriver.init)
     /// Scan with it instead of Epson's.
     @Published public private(set) var usesOwnDriver = false
+    /// Whether the window lets the person choose: it only knows the V100, so with any other scanner there is nothing to choose.
+    @Published public private(set) var offersOwnDriver = false
     private var quitting: NSObjectProtocol?
     /// What is on the USB bus; the checks put a scanner there.
     public var findOnUSB: () -> EpsonModel? = Scanner.epsonScannerOnUSB
@@ -142,6 +144,8 @@ public final class AppModel: ObservableObject {
     private func connectNow() async {
         phase = .searching
         message = Tx.t("searching")
+        // while it is in use the choice stays, to be able to go back to Epson's
+        offersOwnDriver = ownDriver != nil && (usesOwnDriver || findOnUSB() == OwnDriver.model)
         do {
             if usesOwnDriver {
                 // it opens the scanner for each scan: Epson's driver must not have it

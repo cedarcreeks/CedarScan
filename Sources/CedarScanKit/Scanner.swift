@@ -123,22 +123,22 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
 
     /// The Epson scanner on the USB bus, driver or not (IOKit registry, read only): one Epson's ICA driver lists.
     public nonisolated static func epsonScannerOnUSB() -> EpsonModel? {
-        for cls in ["IOUSBHostDevice", "IOUSBDevice"] {
-            guard let match = IOServiceMatching(cls) as NSMutableDictionary? else { continue }
-            match["idVendor"] = EpsonModels.vendorID
-            var it: io_iterator_t = 0
-            guard IOServiceGetMatchingServices(kIOMainPortDefault, match, &it) == KERN_SUCCESS else { continue }
-            defer { IOObjectRelease(it) }
-            var s = IOIteratorNext(it)
-            while s != 0 {
-                defer { IOObjectRelease(s) }
-                let pid = IORegistryEntryCreateCFProperty(s, "idProduct" as CFString, kCFAllocatorDefault, 0)?
-                    .takeRetainedValue() as? Int
-                if let pid, let m = EpsonModels.model(productID: pid) { return m }
-                s = IOIteratorNext(it)
-            }
+        usbDevices().lazy.filter { $0.vendor == EpsonModels.vendorID }.compactMap { EpsonModels.model(productID: $0.product) }.first
+    }
+
+    /// Every device on the USB bus. Asked for one by one and sorted out here: macOS answers «none» to a search by `idVendor`
+    /// alone (measured, 22-dec), and so the window said «no scanner» to whoever only lacked Epson's driver.
+    public nonisolated static func usbDevices() -> [(vendor: Int, product: Int)] {
+        var it: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &it) == KERN_SUCCESS else { return [] }
+        defer { IOObjectRelease(it) }
+        var out: [(vendor: Int, product: Int)] = []
+        while case let s = IOIteratorNext(it), s != 0 {
+            defer { IOObjectRelease(s) }
+            let id = { (key: String) in IORegistryEntryCreateCFProperty(s, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Int }
+            if let v = id("idVendor"), let p = id("idProduct") { out.append((v, p)) }
         }
-        return nil
+        return out
     }
 
     /// What a scan does to its file once the driver has written it: enlarge (Epson Scan's way above the driver's
@@ -211,9 +211,11 @@ public final class Scanner: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
         return supported.filter { $0 <= target }.max() ?? supported.min() ?? target
     }
 
+    /// Closes the session and goes on looking for scanners. With the browser stopped too, macOS did not open the scanner again
+    /// in this process, however long it waited (-21345 after 30 s; 4 s with the browser running; measured, 22-dec): the window
+    /// could not go back from CedarScan's driver to Epson's.
     public func close() {
         device?.requestCloseSession()
-        browser.stop()
     }
 
     /// On SIGTERM or SIGINT (a time limit, Ctrl-C): cancel the scan and close the session before exiting. Killed outright,

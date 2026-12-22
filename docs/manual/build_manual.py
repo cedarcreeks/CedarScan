@@ -208,7 +208,7 @@ ppi & pixels of a 35\,mm frame & megapixels & 48-bit TIFF & for\\
 \end{center}
 For prints and documents on the glass, 300\,ppi is the usual choice, and 600 for small originals.
 
-\section{Epson's corrections}
+\section{Epson's corrections}\label{sec:corrections}
 They come from Epson's driver, the same ones as in Epson Scan, and CedarScan shows only those the scanner offers.
 \begin{itemize}
 \item \ui{Unsharp mask}: sharpens edges (low, medium, high).
@@ -228,6 +228,13 @@ again. A scan can be turned 90\textdegree{} either way or 180\textdegree{}, with
 \section{Prints and documents}
 Choose \ui{Document type: Flatbed}, put the original face down in the corner the scanner marks, press \ui{Preview} and
 drag the area you want. 24-bit colour at 300\,ppi suits most prints.
+
+\section{CedarScan's own driver (Perfection V100)}
+With a V100 connected, \ui{Driver} under \ui{Document} lets you choose who talks to the scanner: \ui{Epson}, the default,
+or \ui{CedarScan (experimental)}, a driver of our own, open source. On film both find the same frames and save the same
+tones and colours, within about one level of 255. CedarScan's scans film \emph{not inverted}, slides, prints and documents;
+to invert a negative, for black \& white or for the corrections of section~\ref{sec:corrections}, go back to \ui{Epson}. Epson's driver has to be
+installed for both, because the scanner takes its firmware from it. On Intel Macs only Epson's is offered for now.
 
 \section{Other Epson scanners}\label{sec:scanners}
 CedarScan works with the scanners Epson's ICA Scanner Driver supports: 226 models, 48 with a film unit, among them the
@@ -377,7 +384,7 @@ ppp & píxeles de un fotograma de 35\,mm & megapíxeles & TIFF de 48 bits & para
 \end{center}
 Para fotos y documentos en el cristal, lo habitual es 300\,ppp, y 600 para originales pequeños.
 
-\section{Las correcciones de Epson}
+\section{Las correcciones de Epson}\label{sec:corrections}
 Vienen del driver de Epson, las mismas que en Epson Scan, y CedarScan sólo enseña las que ofrece el escáner.
 \begin{itemize}
 \item \ui{Máscara de enfoque}: realza los bordes (baja, media, alta).
@@ -397,6 +404,14 @@ carpeta nunca se repite. Un escaneo se puede girar 90\textdegree{} a cualquier l
 \section{Fotos y documentos}
 Elige \ui{Tipo de documento: Cristal}, pon el original boca abajo en la esquina que marca el escáner, pulsa
 \ui{Vista previa} y arrastra el área que quieras. Color de 24 bits a 300\,ppp vale para casi todas las fotos.
+
+\section{El driver propio de CedarScan (Perfection V100)}
+Con un V100 conectado, \ui{Driver}, debajo de \ui{Documento}, elige quién habla con el escáner: \ui{Epson}, el de serie, o
+\ui{CedarScan (experimental)}, un driver nuestro y de código abierto. En película los dos encuentran los mismos fotogramas y
+guardan los mismos tonos y colores, con una diferencia de más o menos un nivel de 255. El de CedarScan escanea película \emph{sin invertir},
+diapositivas, fotos y documentos; para invertir un negativo, para blanco y negro o para las correcciones del apartado~\ref{sec:corrections},
+vuelve a \ui{Epson}. El driver de Epson tiene que estar instalado para los dos, porque de él sale el firmware del
+escáner. En los Mac Intel, de momento sólo se ofrece el de Epson.
 
 \section{Otros escáneres Epson}\label{sec:scanners}
 CedarScan sirve para los escáneres del driver ICA de Epson: 226 modelos, 48 con unidad de película, entre ellos los

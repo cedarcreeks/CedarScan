@@ -83,6 +83,11 @@ You need a Mac with macOS 13 Ventura or later (Apple Silicon or Intel) and an Ep
 - **Epson's corrections**: unsharp mask, descreening, backlight correction, dust removal, colour restoration.
 - **Files**: TIFF, PNG or JPEG, numbered names (`roll12_0001.tif`…) that never overwrite an earlier scan, turned 90° or
   180° if you want.
+- **A driver of its own for the Perfection V100** (experimental): `cedar-v100`, in Rust, written from scratch and open
+  source ([driver/](driver/)). With a V100 connected, *Driver* in the window changes between Epson's, the default, and
+  CedarScan's. On film it finds the same frames and saves the same tones and colours as Epson's, within about one level
+  of 255. It scans raw film, slides and prints; it does not invert negatives and has no corrections. Epson's driver
+  still has to be installed, because the scanner's firmware comes from it. In the download it is for Apple Silicon.
 - **English or Spanish**, from the menu in the window (English by default).
 - **Command line**: `cedarscan-cli` (`info`, `preview`, `scan`, `detect`, `stats`) for scripts.
 - **For developers**: `CedarScanKit` (the scanner session, frame detection, Epson's settings) and `CedarScanUI` (the whole
@@ -92,14 +97,16 @@ You need a Mac with macOS 13 Ventura or later (Apple Silicon or Intel) and an Ep
 
 Epson Perfection V100 Photo, macOS 27.3, Apple Silicon, 35 mm colour negative: `bash scripts/end_to_end.sh` finds the
 scanner and the six frames, scans a frame at 600 ppi and 48 bits, checks that Epson's corrections reach the driver,
-scans the same square at 3200, 6400 and 12800 ppi and runs the app's self-test. `bash scripts/verify.sh` runs 2,000+
-checks without a scanner, among them frame detection on synthetic strips and on a real one (`fixtures/`); the installer
+scans the same square at 3200, 6400 and 12800 ppi and runs the app's self-test, which also takes a frame with
+CedarScan's own driver and compares it with Epson's. `bash scripts/verify.sh` runs 2,300 checks and the driver's 50 tests
+without a scanner, among them frame detection on synthetic strips and on a real one (`fixtures/`); the installer
 runs them again on its Apple Silicon build and, under Rosetta, on its Intel build. Not tried yet: the slide holder,
 macOS 13–26, scanning from an Intel Mac, and other scanners.
 
 ## Build from source
 
-Command Line Tools only (`xcode-select --install`), no Xcode:
+Command Line Tools only (`xcode-select --install`), no Xcode. With [Rust](https://rustup.rs) installed the app also
+gets CedarScan's own driver for the V100; without it, everything else is the same:
 
 ```sh
 git clone https://github.com/cedarcreeks/CedarScan.git && cd CedarScan
@@ -113,7 +120,8 @@ bash scripts/make_installer.sh   # dist/CedarScan.dmg and .zip, for Apple Silico
 
 Code under the [MIT licence](LICENSE); the CedarLabs and CedarScan names and symbol, and the example photographs, are
 not ([NOTICE](NOTICE.md)). Not made by or affiliated with Epson; Epson, Epson Scan and Perfection are trademarks of
-Seiko Epson Corporation. Epson's driver is not included: each person downloads it from Epson.
+Seiko Epson Corporation. Epson's driver is not included: each person downloads it from Epson. CedarScan's own driver has
+none of Epson's code, data or firmware.
 
 ---
 
@@ -127,6 +135,12 @@ Imagen*, con controles básicos. CedarScan recupera el flujo de Epson Scan sobre
 grande y en positivo, 48 bits, una escalera de resoluciones con sentido (de 300 a 3200 ppp en película, con sus
 megapíxeles, y aparte las interpoladas hasta 12800 como en Epson Scan), las correcciones de Epson y nombres numerados
 que nunca pisan un escaneo anterior.
+
+Para el **Perfection V100** trae además un **driver propio** (experimental, en Rust y de código abierto: [driver/](driver/)). Con
+un V100 conectado, *Driver* cambia entre el de Epson, que es el de serie, y el de CedarScan. En película encuentra los
+mismos fotogramas y guarda los mismos tonos y colores que el de Epson, con una diferencia de más o menos un nivel de 255. Escanea
+película sin invertir, diapositivas y papel; no invierte negativos ni tiene correcciones. El driver de Epson tiene que
+estar instalado igualmente, porque de él sale el firmware del escáner. En la descarga va para Apple Silicon.
 
 Sirve para los 226 escáneres del driver ICA de Epson (48 con unidad de película, en la tabla de arriba); de momento se
 ha probado con el Perfection V100 Photo: si la pruebas con otro, abre una incidencia. Código con licencia MIT; el

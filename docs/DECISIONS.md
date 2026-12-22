@@ -299,15 +299,17 @@ Epson's driver not running yet; every state logged with its second).
 The self-test connects twice at once and checks the state after the preview («reconnect», «still_ready»); seen failing with
 the old finder. `OneAtATime` is judged by CedarScanChecks.
 
-## D23 · CedarScan's own driver for the V100, as a program beside the app (22-dec, not released)
+## D23 · CedarScan's own driver for the V100, as a program beside the app (22-dec, 0.5.0)
 
 `cedar-v100` (Rust) talks to the V100 over USB without Epson's ICA driver. CedarScan runs it as a separate process
 (`OwnDriver`): a failure of the driver does not take the window with it, the picture never goes through the window's
-thread, and cancelling (SIGTERM) leaves the scanner free. A build carries it only when packaged with `CEDAR_V100=path`;
-without it nothing changes and the picker «Driver» does not appear. Epson's driver stays the default.
+thread, and cancelling (SIGTERM) leaves the scanner free. Without the program nothing changes and the picker «Driver» does not
+appear; nor does it with another scanner, or on a Mac the program was not built for. Epson's driver stays the default.
 
-- It gives the light the sensor sees, in 16 bits, with the gamma of Epson's files (1.8) and the colour mix of its Windows driver; its
-  Mac driver mixes the channels differently, so colours are close, not equal. It does not
+- On film it saves the tones and colours of Epson's Mac driver. Judged with limits written before scanning: median ratio of
+  light 0.97–1.03 for every tenth of the tones, across and along the film. **Grey passes** (1.008–1.025). **Colour stays outside
+  in one box of 90, the darkest tenth of blue** (1.05–1.06), which in the file is less than one level of 255. On the glass
+  the colour is close and has not been matched. It does not
   invert negatives, has no 1-bit black & white and none of Epson's adjustments: with those settings it refuses and says
   so, for the preview too.
 - It opens the scanner for each scan, so CedarScan closes its session with Epson's driver first. Epson's driver still has to
@@ -316,4 +318,33 @@ without it nothing changes and the picker «Driver» does not appear. Epson's dr
   `CEDAR_V100` is set, with the real one, which must take every resolution and area offered here.
 - **Used with a V100** (22-dec, through `cedarscan-cli --driver own`): the same six frames as with Epson's driver, the preview in the same
   place to the pixel (300 ppi), and frame 2 at 2400 ppi. The program alone: cancelling half way leaves no file and the next scan works.
-  Before a release: changing driver in the window, and a universal binary.
+
+
+## D24 · The driver's source here, inside the download, and four faults on the way (22-dec, 0.5.0)
+
+The author asked for the driver to be public and to come with the program. `driver/` is the only copy of its source, a crate
+of its own; CedarLabs uses it from here and keeps the USB recordings, which carry Epson's firmware, and the tests that replay
+them. `scripts/driver.sh` builds it, `package.sh` puts it in the app when Rust is installed, and the installer requires
+it. The program carries no path of whoever built it.
+
+The self-test now changes driver in the window as a person would: the same frames, a frame scanned with it, and back to
+Epson's. It found three faults, and one more came up while reading:
+
+1. **Back to Epson's driver the scanner did not open** (-21345 after 30 s). `close()` also stopped the device browser, and after that
+   macOS did not open the scanner again in the same process, with or without our driver in between, nor with a new
+   browser. With the browser left running, it opens in 1 to 4 s.
+2. **The V100 was not seen on USB**: looking for devices by Epson's vendor number alone finds nothing in IOKit. So since 0.4.0 whoever
+   had no Epson driver read «no scanner» instead of «install the driver». Now all USB devices are listed and filtered, and a check
+   compares the list with `ioreg`.
+3. **Its frames were up to 1.9 mm away from those of Epson's**. The previews had the same values, but Epson's says it is sRGB and
+   ours carried the profile of its files (gamma 1.8), so macOS converted it before the search. Swapping only the label moves the
+   frames of either preview to the other's place. The preview is now labelled like Epson's; the files keep their profile.
+4. The picker appeared with any scanner, though the driver only knows the V100.
+
+The self-test's first rule for the size of the frame (3 pixels from Epson's) was tighter than what two of Epson's own
+previews differ (4 pixels), and mixed two things. It is now two: the file has the size asked for (1 pixel), and each frame is
+within 1 mm of Epson's. That second one is what found fault 3. The last two runs, the second with the app
+taken out of the installer: 0.08 to 0.25 mm, and each channel's mean 0.989–0.998 of Epson's.
+
+The download has the driver for Apple Silicon only: Rust here cannot build for Intel yet. On an Intel Mac the app works as before,
+with Epson's driver, and does not offer it (`OwnDriver.runs`).

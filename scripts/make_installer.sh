@@ -39,12 +39,19 @@ else
     echo "Rosetta is not installed: the Intel checks did not run" >&2
 fi
 
-# 3. one universal executable, in the app
+# 3. one universal executable, in the app, with the driver for the V100
+CEDAR_V100="$(bash "$ROOT/scripts/driver.sh" installer)"
+export CEDAR_V100
 lipo -create "$(bin arm64 CedarScan)" "$(bin x86_64 CedarScan)" -output "$WORK/CedarScan"
 APP="$(CEDARSCAN_BINARY="$WORK/CedarScan" CEDARSCAN_APP="$WORK/app/CedarScan.app" bash "$ROOT/scripts/package.sh")"
 archs="$(lipo -archs "$APP/Contents/MacOS/CedarScan")"
 case "$archs" in *arm64*x86_64*|*x86_64*arm64*) ;; *) echo "the app is not universal: $archs" >&2; exit 1 ;; esac
 codesign --verify --strict "$APP"
+# the driver answers on each architecture (with nothing asked, its usage: it does not touch USB)
+answers() { local said; said="$("$@" 2>&1 || true)"; case "$said" in *"usage: cedar-v100"*) ;; *) echo "the driver does not answer: $said" >&2; exit 1 ;; esac; }
+answers "$APP/Contents/MacOS/cedar-v100"
+driver="$(lipo -archs "$APP/Contents/MacOS/cedar-v100")"
+case "$driver" in *x86_64*) if arch -x86_64 /usr/bin/true 2>/dev/null; then answers arch -x86_64 "$APP/Contents/MacOS/cedar-v100"; fi ;; esac
 
 # 4. the disk image: the app and a link to Applications, nothing else
 mkdir -p "$DIST" "$WORK/dmg"
@@ -63,6 +70,7 @@ got="$(lipo -archs "$WORK/mnt/CedarScan.app/Contents/MacOS/CedarScan")"
 [ "$got" = "$archs" ] || { echo "the app in the disk image differs: $got" >&2; exit 1; }
 cmp -s "$WORK/mnt/CedarScan.app/Contents/MacOS/CedarScan" "$APP/Contents/MacOS/CedarScan" \
     || { echo "the executable in the disk image is not the one built" >&2; exit 1; }
+answers "$WORK/mnt/CedarScan.app/Contents/MacOS/cedar-v100"
 hdiutil detach "$WORK/mnt" -quiet
 
 # 6. the same app, zipped
@@ -70,5 +78,5 @@ ZIP="$DIST/CedarScan.zip"
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
 
-echo "app: $archs, version $VERSION" >&2
+echo "app: $archs; driver for the V100: $driver; version $VERSION" >&2
 shasum -a 256 "$DMG" "$ZIP"

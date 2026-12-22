@@ -1005,6 +1005,20 @@ do {
     if case .driverMissing = Scanner.unseen(onUSB: v100, driverInstalled: false) {} else {
         check(false, "an Epson on USB without the driver: its driver is missing")
     }
+    // the USB bus as `ioreg` lists it, whatever is plugged in: the search has to see the same devices
+    let ioreg = Process(), listed = Pipe()
+    ioreg.executableURL = URL(fileURLWithPath: "/usr/sbin/ioreg")
+    ioreg.arguments = ["-r", "-c", "IOUSBHostDevice", "-d", "1", "-l"]
+    ioreg.standardOutput = listed
+    try? ioreg.run()
+    let bus = String(decoding: listed.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    let ids = { (key: String) in bus.matches(of: try! Regex("\"\(key)\" = ([0-9]+)", as: (Substring, Substring).self)).compactMap { Int($0.output.1) }.sorted() }
+    let seen = Scanner.usbDevices()
+    check(seen.map(\.vendor).sorted() == ids("idVendor") && seen.map(\.product).sorted() == ids("idProduct"),
+          "the USB devices are ioreg's: \(seen) against \(ids("idVendor")), \(ids("idProduct"))")
+    let epson = seen.first { $0.vendor == EpsonModels.vendorID && EpsonModels.model(productID: $0.product) != nil }
+    check(Scanner.epsonScannerOnUSB() == epson.flatMap { EpsonModels.model(productID: $0.product) }, "and the Epson scanner, if there is one")
+    print("USB: \(seen.count) devices, Epson scanner: \(epson.map { "\($0.product)" } ?? "none")")
     if case .notConnected = Scanner.unseen(onUSB: nil, driverInstalled: true) {} else { check(false, "nothing on USB, with driver: not connected") }
     if case .notConnected = Scanner.unseen(onUSB: nil, driverInstalled: false) {} else { check(false, "nothing on USB: not connected") }
     check(Scanner.driverPath == "/Library/Image Capture/Devices/EPSON Scanner.app", "where Epson's driver lives (measured)")
@@ -1116,6 +1130,22 @@ do {
 
         let preview = wait("a preview") { try await OwnDriver(program: standIn(works)).preview(ScanSettings(source: .flatbed)) }
         if case .success(let i) = preview { check(i.width == 60, "the preview is the program's image") } else { check(false, "a preview: \(preview)") }
+        // like Epson's: the file's values as they are, said to be sRGB (with the file's profile macOS converts them, and the search of
+        // frames saw other tones)
+        let wide = dir.appendingPathComponent("wide.tif")
+        let other = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.adobeRGB1998)!,
+                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        other.setFillColor(CGColor(colorSpace: other.colorSpace!, components: [0.6, 0.3, 0.15, 1])!); other.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        let w8 = CGImageDestinationCreateWithURL(wide as CFURL, "public.tiff" as CFString, 1, nil)!
+        CGImageDestinationAddImage(w8, other.makeImage()!, nil)
+        check(CGImageDestinationFinalize(w8), "the sample with a profile is written")
+        let labelled = wait("a preview with a profile") {
+            try await OwnDriver(program: standIn("cp '\(wide.path)' \"$out\"")).preview(ScanSettings(source: .rawFilm))
+        }
+        if case .success(let i) = labelled {
+            let v = RGBAImage(cgImage: i).map { Array($0.bytes[0..<3]) } ?? []
+            check(i.colorSpace?.name == CGColorSpace.sRGB && v == [153, 77, 38], "a preview has the file's values, as sRGB: \(v) \(String(describing: i.colorSpace?.name))")
+        } else { check(false, "a preview with a profile: \(labelled)") }
         let whole = asked()
         check(whole.first?.hasPrefix("scan --source glass --ppi 100 --type color24 --area 0.0000,0.0000,215.9000,297.1800 ") == true, "of the whole glass: \(whole)")
 
@@ -1150,6 +1180,7 @@ do {
         w.findOnUSB = { nil }
         _ = wait("nothing on USB") { await w.setOwnDriver(true) }
         check(w.usesOwnDriver && w.phase == .notConnected, "with nothing on USB it says so: \(w.phase)")
+        check(w.offersOwnDriver, "while it is in use, the window lets the person go back to Epson's")
         w.findOnUSB = { EpsonModels.all.first { $0.productID != Scanner.v100ProductID } }
         _ = wait("another Epson") { await w.connect() }
         check(w.phase == .notConnected, "nor does it take another Epson for a V100")
@@ -1166,6 +1197,16 @@ do {
         _ = wait("ready again") { await w.connect() }
         _ = wait("a negative") { await w.runScan() }
         check(asked().isEmpty && w.message == Tx.t("own.inversion") && w.phase == .ready, "nor scanned: \(w.message)")
+
+        // with Epson's in use, the choice is offered only with a V100 on USB (the connection itself is not judged: it depends on the scanner)
+        for (found, offered) in [(OwnDriver.model, true), (EpsonModels.all.first { $0.productID != Scanner.v100ProductID }, false), (nil, false)] {
+            let e = AppModel(sources: [.rawFilm], folder: dir.appendingPathComponent("window"), defaultsPrefix: "own-checks-\(getpid())-")
+            e.keepsSettings = false
+            e.findOnUSB = { found }
+            Task { await e.connect() }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            check(e.offersOwnDriver == offered, "\(found?.name ?? "nothing") on USB: offered \(e.offersOwnDriver)")
+        }
 
         setenv("CEDAR_V100", standIn("trap 'exit 4' TERM; echo 'progress 1'; for i in $(seq 100); do sleep 0.05; done; cp '\(sample.path)' \"$out\"").path, 1)
         let halted = AppModel(sources: [.flatbed], folder: dir.appendingPathComponent("halted"), defaultsPrefix: "own-checks-\(getpid())-")
@@ -1200,6 +1241,16 @@ do {
     check(OwnDriver.refusal(c) == .blackAndWhite, "and black & white")
     check(OwnDriver.bundled(environment: ["CEDAR_V100": "/bin/ls"])?.path == "/bin/ls" && OwnDriver.bundled(environment: ["CEDAR_V100": "/none"]) == nil,
           "the program is the one the environment names, if it is there")
+
+    // built only for Apple Silicon, it is not offered on an Intel Mac; the bytes are those of <mach-o/loader.h> and <mach-o/fat.h>
+    let arm: [UInt8] = [0x0c, 0, 0, 1], intel: [UInt8] = [0x07, 0, 0, 1], thin: [UInt8] = [0xcf, 0xfa, 0xed, 0xfe]
+    func fat(_ archs: [[UInt8]]) -> Data {
+        Data([0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, UInt8(archs.count)] + archs.flatMap { $0.reversed() + [UInt8](repeating: 0, count: 16) })
+    }
+    for (header, onIntel, what) in [(Data(thin + arm), false, "Apple Silicon only"), (Data(thin + intel), true, "Intel only"), (fat([intel, arm]), true, "both"),
+                                    (fat([arm]), false, "Apple Silicon in a fat file"), (Data("#!/bin/bash".utf8), true, "a script")] {
+        check(OwnDriver.runs(header: header, appleSilicon: false) == onIntel && OwnDriver.runs(header: header, appleSilicon: true), "a program for \(what)")
+    }
 
     // the real program, when there is one: it takes every area and resolution offered here. It never reaches the scanner:
     // the folder does not exist, and it looks at that first (6); with an area or a resolution it cannot do, it would say 2

@@ -181,11 +181,68 @@ public enum SelfTest {
         }
         step("host_hook", hookFiles.map(\.url) == m.lastFiles && !hookFiles.isEmpty && m.message == "host got 1",
              ["files": hookFiles.map(\.url.path), "message": m.message])
+        if m.ownDriver != nil {
+            let r = await ownDriverCheck(m, epson: m.lastFiles.first, frames: found.count, dir: dir)
+            step("own_driver", r.pass, r.info)
+        }
         // judged: that the meter sees a stall, and that the file work after a scan does not stop the window (it did, 3 s).
         // The other stretches are written down: they triple when macOS moves the app to the efficiency cores.
         step("main_thread", calibration >= 250 && (stalls["file_after_scan"] ?? .max) <= 100, ["calibration_ms": Int(calibration), "blocked_on_purpose_ms": 300,
                                                  "worst_wait_ms": stalls, "preview_show_ms": Int(m.previewShowMS), "file_work_s": (fileWorkSeconds * 100).rounded() / 100])
         finish(report, steps, ok)
+    }
+
+    /// The same frame with CedarScan's own driver, changed in the window as a person would, and back to Epson's: the same
+    /// frames, each within 1 mm of Epson's (the search reads another preview: between two of Epson's a frame's side changed
+    /// 0.34 mm), a file of the size asked for and the same colour (each channel's mean within 3 % of Epson's, on the file's scale).
+    static func ownDriverCheck(_ m: AppModel, epson: URL?, frames: Int, dir: URL) async -> (pass: Bool, info: [String: Any]) {
+        var info: [String: Any] = [:]
+        func means(_ f: URL?) -> (size: [Int], rgb: [Double])? {
+            guard let f, let s = CGImageSourceCreateWithURL(f as CFURL, nil), let c = CGImageSourceCreateImageAtIndex(s, 0, nil),
+                  let i = RGBAImage(cgImage: c), i.width * i.height > 0 else { return nil }
+            var sum = [0.0, 0.0, 0.0]
+            for k in 0..<(i.width * i.height) { for c in 0..<3 { sum[c] += Double(i.bytes[k * 4 + c]) } }
+            return ([i.width, i.height], sum.map { $0 / Double(i.width * i.height) })
+        }
+        let frameCM = { (r: CGRect) in r.previewPixelsToCM(ppi: m.previewPPI) }
+        let epsons = m.marquees.filter { !$0.manual }.map { frameCM($0.rect) }
+        await m.setOwnDriver(true)
+        guard m.usesOwnDriver, m.phase == .ready else { info["phase"] = "\(m.phase)"; await m.setOwnDriver(false); return (false, info) }
+        await m.runPreview()
+        await m.framesSettled()
+        capture(dir.appendingPathComponent("selftest_own_preview.png"))
+        let found = m.marquees.filter { !$0.manual }
+        info["frames"] = [found.count, frames]
+        info["message"] = m.message
+        var ok = found.count == frames && epsons.count == frames
+        if ok {
+            let mm = zip(found.map { frameCM($0.rect) }, epsons).map { own, theirs in
+                [own.minX - theirs.minX, own.minY - theirs.minY, own.maxX - theirs.maxX, own.maxY - theirs.maxY].map { abs($0) * 10 }.max() ?? 0
+            }
+            info["frames_mm_from_epson"] = mm.map { ($0 * 100).rounded() / 100 }
+            ok = mm.allSatisfy { $0 <= 1 }
+        }
+        if found.count > 1 {
+            let asked = frameCM(found[1].rect)
+            m.selectAll(false)
+            m.toggle(found[1].id)
+            m.settings.prefix = "selftest_own_"
+            await m.runScan()
+            info["scan_message"] = m.message
+            if m.lastFiles.first != epson, let a = means(m.lastFiles.first), let b = means(epson) {
+                let ratio = zip(a.rgb, b.rgb).map { ($0 / max($1, 1) * 1000).rounded() / 1000 }
+                let size = [asked.width, asked.height].map { Int(($0 / 2.54 * Double(m.settings.resolution)).rounded()) }
+                info["pixels"] = a.size
+                info["asked"] = size
+                info["mean_ratio_to_epson"] = ratio
+                ok = ok && zip(a.size, size).allSatisfy { abs($0 - $1) <= 1 } && ratio.allSatisfy { abs($0 - 1) <= 0.03 }
+            } else {
+                ok = false
+            }
+        }
+        await m.setOwnDriver(false)
+        info["back"] = "\(m.phase)"
+        return (ok && !m.usesOwnDriver && m.phase == .ready, info)
     }
 
     /// The window's content as drawn, on the window's background (the view leaves it transparent: without it, white

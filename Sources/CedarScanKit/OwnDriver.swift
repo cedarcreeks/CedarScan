@@ -2,10 +2,10 @@ import CoreGraphics
 import Foundation
 import ImageIO
 
-/// CedarScan's own driver for the V100: the program `cedar-v100` (Rust), which talks to the scanner over USB without
-/// Epson's ICA driver in between. Experimental. It scans what the sensor sees: no inversion of negatives and none of
-/// Epson's corrections, so it is offered only for the settings it can honour (`refusal`). The scanner's firmware still
-/// comes from Epson's driver, which has to be installed.
+/// CedarScan's own driver for the V100: the program `cedar-v100` (Rust, `driver/`), which talks to the scanner over USB
+/// without Epson's ICA driver in between. Experimental. On film its files have the tones and colours of Epson's; it does
+/// not invert negatives and has none of Epson's corrections, so it is offered only for the settings it can honour
+/// (`refusal`). The scanner's firmware still comes from Epson's driver, which has to be installed.
 @MainActor
 public final class OwnDriver {
     private let program: URL
@@ -21,7 +21,36 @@ public final class OwnDriver {
     public nonisolated static func bundled(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
         let here = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("cedar-v100")
         let candidates = [environment["CEDAR_V100"].map { URL(fileURLWithPath: $0) }, here]
-        return candidates.compactMap { $0 }.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+        return candidates.compactMap { $0 }.first { FileManager.default.isExecutableFile(atPath: $0.path) && runs($0) }
+    }
+
+    /// Whether a program runs on this Mac: one built only for Apple Silicon does not start on an Intel Mac, and offering it there would
+    /// only fail at the first scan.
+    nonisolated static func runs(_ program: URL) -> Bool {
+        var arm: Int32 = 0, size = MemoryLayout<Int32>.size
+        let appleSilicon = sysctlbyname("hw.optional.arm64", &arm, &size, nil, 0) == 0 && arm == 1
+        guard let f = try? FileHandle(forReadingFrom: program) else { return false }
+        defer { try? f.close() }
+        return runs(header: (try? f.read(upToCount: 4096)) ?? Data(), appleSilicon: appleSilicon)
+    }
+
+    /// The same, from the start of the file. What is not a Mach-O (a script) is not for this to judge.
+    public nonisolated static func runs(header: Data, appleSilicon: Bool) -> Bool {
+        let b = [UInt8](header)
+        func word(_ at: Int, big: Bool) -> UInt32 {
+            guard at + 4 <= b.count else { return 0 }
+            return (0..<4).reduce(0) { $0 | UInt32(b[at + $1]) << UInt32(8 * (big ? 3 - $1 : $1)) }
+        }
+        let arm64: UInt32 = 0x0100_000c, intel: UInt32 = 0x0100_0007
+        let built: [UInt32]
+        if word(0, big: false) == 0xfeed_facf {
+            built = [word(4, big: false)]
+        } else if word(0, big: true) == 0xcafe_babe {
+            built = (0..<Int(min(word(4, big: true), 16))).map { word(8 + 20 * $0, big: true) }
+        } else {
+            return true
+        }
+        return built.contains(intel) || appleSilicon && built.contains(arm64)
     }
 
     /// The V100's windows (measured): 8.5 × 11.7 in of glass, 1.3 × 9.6175 in of film.
@@ -77,7 +106,14 @@ public final class OwnDriver {
         guard let src = CGImageSourceCreateWithURL(file as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, now) else {
             throw ScanError.scan("the preview cannot be read")
         }
-        return img
+        return Self.asEpsonsPreview(img)
+    }
+
+    /// Epson's previews have the same values as this driver's but say sRGB, not gamma 1.8. With the file's own profile macOS
+    /// converted them: the preview looked paler and the search put the frames up to 1.9 mm from where it does with Epson's (measured
+    /// on a V100, 22-dec). The scanned files keep their profile, as Epson's do.
+    nonisolated static func asEpsonsPreview(_ img: CGImage) -> CGImage {
+        CGColorSpace(name: CGColorSpace.sRGB).flatMap { img.copy(colorSpace: $0) } ?? img
     }
 
     /// As `Scanner.scan`; `progress` takes the fraction done of the whole job.

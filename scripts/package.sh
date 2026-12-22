@@ -2,7 +2,8 @@
 # Builds build/CedarScan.app (release) with the Command Line Tools: the app, its Info.plist and an ad hoc signature.
 #   bash scripts/package.sh            → prints the path of the .app
 # CEDARSCAN_BINARY=path puts that executable in the app instead of building one (make_installer.sh gives a universal
-# one), and CEDARSCAN_APP=path builds the app there. CEDAR_V100=path puts CedarScan's own driver inside (experimental).
+# one), and CEDARSCAN_APP=path builds the app there. CedarScan's own driver for the V100 is built and put inside when
+# Rust is installed; CEDAR_V100=path takes a driver already built, and CEDAR_V100=none leaves it out.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="$(cat "$ROOT/VERSION")"
@@ -16,7 +17,10 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 install -m 0644 "$ROOT/brand/CedarScan.icns" "$APP/Contents/Resources/CedarScan.icns"
 cp "$CEDARSCAN_BINARY" "$APP/Contents/MacOS/CedarScan"
-if [ -n "${CEDAR_V100:-}" ]; then
+if [ -z "${CEDAR_V100:-}" ]; then
+    CEDAR_V100="$(bash "$ROOT/scripts/driver.sh")" || { echo "the app goes without it: only Epson's driver" >&2; CEDAR_V100=none; }
+fi
+if [ "$CEDAR_V100" != none ]; then
     install -m 0755 "$CEDAR_V100" "$APP/Contents/MacOS/cedar-v100"
     codesign --force --sign - "$APP/Contents/MacOS/cedar-v100" >&2
 fi

@@ -1,0 +1,20 @@
+[package]
+name = "cedar-v100"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A driver for the Epson Perfection V100 Photo scanner on macOS, over USB"
+repository = "https://github.com/cedarcreeks/CedarScan"
+
+[lib]
+name = "cedar_v100"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSObject", "NSString", "NSValue"] }
+
+[dev-dependencies]
+proptest = "1.12.0"
+tiff = "0.11.3"
+
+[workspace]
