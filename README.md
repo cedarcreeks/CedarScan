@@ -17,7 +17,7 @@ Apple Silicon or Intel.<br><sub>by CedarLabs · free and open source</sub></p>
 </p>
 
 <p align="center">
-  <a href="https://github.com/cedarcreeks/CedarScan/releases"><img src="https://img.shields.io/github/downloads/cedarcreeks/CedarScan/total?label=downloads&color=555" alt="Downloads"></a>
+  <a href="https://github.com/cedarcreeks/CedarScan/releases"><img src="https://img.shields.io/github/downloads/cedarcreeks/CedarScan/total?label=downloads&color=2f81f7" alt="Downloads"></a>
 </p>
 
 Epson Scan is a 32-bit app and stopped working after macOS 10.14. For many Epson scanners, among them the **Perfection
