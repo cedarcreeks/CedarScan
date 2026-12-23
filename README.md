@@ -16,6 +16,10 @@ Apple Silicon or Intel.<br><sub>by CedarLabs · free and open source</sub></p>
   &nbsp;·&nbsp; <a href="#en-español">En español</a>
 </p>
 
+<p align="center">
+  <a href="https://github.com/cedarcreeks/CedarScan/releases"><img src="https://img.shields.io/github/downloads/cedarcreeks/CedarScan/total?label=downloads&color=555" alt="Downloads"></a>
+</p>
+
 Epson Scan is a 32-bit app and stopped working after macOS 10.14. For many Epson scanners, among them the **Perfection
 V100, V200, V300, V500, V700 and V750** and the **4990, 4870 and 4490**, Epson never made Epson Scan 2: all that's left
 on a current Mac is Epson's *Image Capture* (ICA) driver, and Apple's Image Capture app gives it a handful of controls.
