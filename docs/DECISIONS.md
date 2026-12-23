@@ -376,3 +376,12 @@ driver does not have (corrected). The means of the two scans of the bare glass a
 
 Found on the way: the whole width of the glass at 1200 ppi is more than our driver takes, and the window showed what the program said
 to a developer. It has its own exit code now (8) and the window says what to do.
+
+## D27 · Both drivers by turns, and no longer than needed (23-dec)
+
+`scripts/soak.py` gives the same orders to Epson's driver and to ours, one after the other. It was meant to run for hours and was
+stopped in its second round: nothing asked for that many scans, and each one is wear. By then it had made 23 orders on the V100: 19
+went well, and 4 were refused before the scanner moved, because the test asked for 24-bit film, which is not offered (taken out). The
+two drivers take about the same time, 92 and 91 s for a frame at 2400 ppi, ours a little less in every order of the first round, and
+the mean of an image repeated in the second round moved 1.25 % at most. A round is 16 orders and about 11 minutes, and one is now the
+default.
